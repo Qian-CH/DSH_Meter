@@ -1,0 +1,65 @@
+{
+  "name": "@local/dsh-meter",
+  "version": "2.1.1",
+  "private": true,
+  "description": "DSH_Meter: dual-ring sidebar usage bar with balance cycle, official top-up entry, calibration, and today's token/cost details.",
+  "license": "MIT",
+  "author": "Qian-CH",
+  "homepage": "https://github.com/Qian-CH/DSH_Meter#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Qian-CH/DSH_Meter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Qian-CH/DSH_Meter/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-meter",
+    "usage",
+    "balance"
+  ],
+  "type": "module",
+  "scripts": {
+    "check": "node --check index.js && node --check pricing.js && node --check client.js",
+    "test": "node --test"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "pricing.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-settings-account"
+      ]
+    }
+  }
+}

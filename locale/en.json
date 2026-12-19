@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH_Meter",
+    "description": "DSH_Meter adds one compact dual-ring row above the sidebar account entry: a balance-cycle ring, available balance, an input/output token ring and today's token shorthand. Click to open details with cycle limit and remaining percentage, estimated spend, full token count, sync time, calibration, and refresh. A low or exhausted balance adds an official top-up link inside the popover only. It does not change the account row, session list, or conversation layout."
+  }
+}

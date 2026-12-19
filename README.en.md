@@ -1,0 +1,149 @@
+# DSH_Meter · a compact usage bar for DSH
+
+<p align="center"><img src="icon.svg" width="76" height="76" alt="DSH_Meter icon"></p>
+
+<p align="center">Account balance and today's token usage in one quiet, dual-ring row in the DeepSeek Harness sidebar. Open it only when you want the details.</p>
+
+<p align="center">English · <a href="README.md">简体中文</a></p>
+
+> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.1.1`, developed and verified on Windows DSH Desktop `0.3.0-rc.4`.
+
+## What it does
+
+DSH_Meter adds a 28 px row **above** DSH's native sidebar account entry without moving or covering the account row, session list, or conversation:
+
+`balance ring → balance amount → today's token ring → compact token count → chevron`
+
+- The **balance ring** starts at 12 o'clock and fills clockwise to `current usable balance ÷ cycle limit`. Green means normal, orange low, red critical, and neutral grey unknown. A known zero balance keeps a warning-coloured outline but draws no progress arc.
+- The **token ring** uses deep blue for today's input share (cached input included) and light blue for output. It shows the composition of usage and never changes colour for balance warnings.
+- Both rings and their paired values share a baseline and typographic rhythm. In the collapsed sidebar rail, only the balance ring is shown when the host still renders the footer slot.
+- Click the whole row to open a non-modal detail card **upwards**. Click again, click outside, or press `Esc` to close; `Esc` restores focus to the trigger.
+
+## Expanded card
+
+1. **Account balance**, read from the signed-in DSH account.
+2. **Cycle limit / remaining percentage**, a local estimate that resets when a top-up is detected, or can be set by hand.
+3. **Today's estimated spend**, marked with `≈`, using official list prices and peak/off-peak completion time.
+4. **Today's tokens**, the full integer plus compact input/output legend.
+5. **Sync status and actions**: last update, refresh, and `Calibrate limit`. A failed read keeps the last successful value and marks it stale.
+
+### Balance warnings and top-up entry
+
+Thresholds live in `BALANCE_POLICY` at the top of [client.js](client.js):
+
+| State | Rule, evaluated top to bottom | `Top up ↗` link in the card |
+|---|---|---|
+| Red · critical | usable balance ≤ 0; or CNY balance < ¥1; or remaining ratio < 10% | shown |
+| Orange · low | not red, and CNY balance < ¥5; or remaining ratio < 30% | shown |
+| Green · normal | any other known normal state | hidden |
+
+Unknown or stale data never raises a warning. Stale data keeps the last known value, reports the sync failure, and hides the link. For currencies other than CNY, only the exhaustion and remaining-ratio rules apply; CNY amount thresholds never do. The link is restricted to HTTPS `platform.deepseek.com/top_up` and falls back to the official top-up home for anything else. The plugin never tops up or pays automatically.
+
+## How the cycle limit works
+
+**“Cycle limit” is a local display reference, not an official DeepSeek quota or proof of a top-up order.** It gives “how much of this cycle is left?” a stable denominator.
+
+- **First observation:** the first valid positive usable balance becomes the temporary limit (`source: initial`). Normal spending decreases the remaining balance, never the limit. Crossing midnight, refreshing, restarting, or calibrating does not reset it implicitly. If the first observation is zero, limit and remaining percentage show `—` until funds arrive.
+- **Usable balance** sums the recharge wallet and positive granted bonus funds. Whether a top-up occurred depends only on the recharge wallet (`normal_wallets`), so a bonus-only change never starts a new cycle.
+- **Automatic top-up detection:** when the recharge wallet rises above the previous observation, the plugin records the pre-rise recharge value and first observed new total. After about 1.2 seconds it makes a fresh, independent balance request. Only if the recharge wallet is still above its pre-rise value does it commit `max(first observed total, rechecked total)` as the new limit and update the recharge baseline (`source: auto`). A failed recheck waits for another independent valid observation; cached values never confirm a top-up.
+- **Manual calibration:** `Calibrate limit` lets you accept the current positive balance as 100%, or enter the actual positive total after a top-up. Confirm applies immediately (`source: manual`); cancel changes nothing. This only adjusts the local ratio and never touches funds or usage records.
+- **Account isolation:** records are stored in browser `localStorage` under prefix `dsh.usageBar.cycle.v1:` using a stable account profile ID and currency. A record contains the limit, last recharge-wallet balance, update time, and source. Without a reliable profile ID it stays in memory only and never carries across accounts. Sign-out or a switch to another account advances a generation and discards late responses from the old one.
+
+The inference has blind spots. If spending immediately offsets a top-up before the next balance read, it may go undetected. DSH's balance API exposes no orders, refunds, or billing periods. Treat the limit as a display aid and DeepSeek's billing page as authoritative.
+
+## Data sources
+
+| Data | Source | Notes |
+|---|---|---|
+| Balance, account | `ctx.remote.account.getBalance/getProfile` through DSH's existing signed-in account | Reuses the DSH session; no extra credentials and no login bypass |
+| Today's tokens, requests, models | Persisted local DSH session logs | Host route `GET /api/dsh-meter/usage`; Beijing calendar day; only `deepseek*` provider records counted |
+| Spend estimate | Prices, peak windows, and holidays in [pricing.js](pricing.js) | Rounded for display; `—` if any encountered model is unknown to the price table |
+| Local sync/refresh | Same-origin fetch and existing account events | No third-party server involved |
+
+Counting rules:
+
+- Only final provider usage on each `assistant/message` is counted. Reasoning tokens are already included in `outputTokens`, so they are not added again.
+- `cacheReadTokens` is part of input. Displayed input = uncached `inputTokens` + cache reads + cache writes; output is shown separately.
+- The fork-inherited event prefix is skipped, and requests are deduplicated by persisted session ID + event sequence. Multiple tabs, reconnects, and repeated polling therefore do not double count; today's totals survive a DSH restart.
+- Usage attributable to local sessions, including attributable subagents, is aggregated. The natural day changes at midnight Beijing time and never resets the balance cycle.
+
+### Price estimate
+
+[pricing.js](pricing.js) currently covers `deepseek-flash` and `deepseek-v4-pro`, in CNY per million tokens:
+
+| Model | Window | Cache-hit input | Cache-miss input | Output |
+|---|---|---:|---:|---:|
+| deepseek-flash | peak | ¥0.04 | ¥2 | ¥8 |
+| deepseek-flash | off-peak | ¥0.02 | ¥1 | ¥4 |
+| deepseek-v4-pro | peak | ¥0.30 | ¥9 | ¥27 |
+| deepseek-v4-pro | off-peak | ¥0.15 | ¥4.5 | ¥13.5 |
+
+Prices were retrieved from DeepSeek's official documentation on 2026-12-19. Peak hours are 09:00–12:00 and 14:00–18:00 Beijing time on weekdays excluding Chinese statutory holidays; all other times are off-peak. Each request is priced at its recorded completion time, and cache writes are estimated at the cache-miss input price. The holiday table currently covers 2026 only.
+
+This is an **estimate**. Official price changes, promotional credits, discounts, and billing rounding can make actual charges differ. A dash means an encounter with an unpriced model, not zero spend. Update [pricing.js](pricing.js) when prices or holidays change.
+
+## Privacy
+
+- No second account, no reading or storing DSH login secrets, no telemetry or analytics SDK, and no third-party network calls.
+- Usage is aggregated inside the local DSH Host from token counts, timing, and model metadata. Conversation text is not returned by the route or written into cycle records.
+- `localStorage` holds only balance baselines and the limit needed for the local cycle. It can be inspected or cleared in browser developer tools.
+- The top-up link opens DeepSeek's official platform only when clicked. Sign-in and payment there are outside this plugin.
+
+## Install
+
+Requires DSH Desktop `0.3.0-rc.4` or a compatible `0.3.x` release (see `engines.dsh`). Actual verification so far is **Windows Desktop only**.
+
+```powershell
+git clone https://github.com/Qian-CH/DSH_Meter.git
+```
+
+1. Open DSH's **Plugins** page and choose **Add plugin**.
+2. Select the cloned `DSH_Meter` folder as a local directory.
+3. Enable **DSH_Meter** in the installed list. There is no build step and no runtime npm dependency.
+4. While signed in, the dual-ring row appears above the sidebar account entry. While signed out, neither balance nor usage is shown.
+
+A local-directory install links the folder, so keep it in place while installed. To update, run `git pull`, then reload or restart DSH. Disable the row under Plugins to stop rendering and polling; the DSH installation is never modified.
+
+## Customisation
+
+There is no settings page. Edit these values and reload DSH:
+
+- **Balance thresholds:** `BALANCE_POLICY` at the top of [client.js](client.js). Monetary thresholds are decimal strings to keep exact precision.
+- **Prices and holidays:** `PRICING_INFO`, `MODEL_PRICES`, and `CN_HOLIDAYS` in [pricing.js](pricing.js). Keep the `peak` / `offPeak` tiers with `cacheHit` / `cacheMiss` / `output` when adding a model.
+- **Refresh cadence:** [client.js](client.js) normally polls balance every 30 s and usage every 5 s, with immediate refreshes when the page becomes visible or gains focus. An open card updates its relative timestamp every 15 s.
+
+## Compatibility and limits
+
+- Verified in use: DSH Desktop `0.3.0-rc.4` on Windows, English and Chinese UI, light theme, collapsed rail, expanded card, calibration, and refresh during development.
+- It uses DSH's `sidebar.footer.action` slot plus account remotes and local session-query APIs. These are not a stable cross-version contract; a newer DSH release may need adaptation. `engines.dsh` states the package range, not per-release verification.
+- Other operating systems, other DSH releases, dark theme, and complete keyboard/screen-reader paths have not had the same regression coverage. Please report findings in an Issue.
+- Today's spend is a public-price estimate, not a bill, and only persisted local DeepSeek-provider usage is counted.
+- Cycle accounting is inferred from balance snapshots and cannot validate orders or refunds; see the blind spots above.
+- English and Simplified Chinese UI strings are complete. Six further languages have partial translations with English fallback.
+
+## Layout and checks
+
+```text
+DSH_Meter/
+├── client.js          # browser: dual-ring UI, balance policy, cycle state, refresh
+├── index.js           # host: session-log aggregation and cost calculation
+├── pricing.js         # official prices, peak windows, 2026 holidays
+├── cordis.patch.yml   # DSH bundle declaration
+├── locale/            # English/Chinese plugin-list titles and descriptions
+├── icon.svg           # original wallet icon
+├── test/              # Node built-in tests
+└── package.json
+```
+
+With Node.js 24, from the repository root:
+
+```powershell
+npm run check   # syntax-check host and browser scripts
+npm test        # dependency-free pricing, day-boundary, and package-metadata tests
+```
+
+The CI workflow runs the same checks on every push and pull request. Automated tests cover pure functions and packaging only; host rendering still needs a visual check in DSH.
+
+## License
+
+[MIT](LICENSE) © 2026 Qian-CH. Code, icon, and documentation are provided under the MIT license.

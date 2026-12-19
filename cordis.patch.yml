@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-meter
+      name: '@local/dsh-meter'
