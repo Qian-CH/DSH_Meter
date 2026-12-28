@@ -4,6 +4,8 @@
 
 <p align="center">Account balance, subscription limits, and today's usage in the DeepSeek Harness sidebar.</p>
 
+<p align="center"><img src="assets/screenshots/deepseek-expanded.png" alt="DSH_Meter DeepSeek mode expanded view" width="760"></p>
+
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
 Current version: `1.1.0-rc6` (release candidate). See [usage instructions](使用说明.md) for installation and mode setup.
