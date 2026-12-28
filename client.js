@@ -314,10 +314,10 @@ window.__ModuleLoader__.load({
 
     const STYLE = `
 .dsh-ub-root {
-  --ub-accent: #2b6bff;
-  --ub-accent-soft: #9bc2ff;
+  --ub-accent: #005CAF;
+  --ub-accent-soft: #7DB9DE;
   --ub-track: var(--dsw-alias-border-l2);
-  --ub-good: var(--dsw-alias-state-success-primary, #16a36a);
+  --ub-good: #227D51;
   --ub-warn: var(--dsw-alias-state-warn-primary, #e59a1a);
   --ub-danger: var(--dsw-alias-state-error-primary, #e5484d);
   position: relative;
@@ -375,7 +375,7 @@ window.__ModuleLoader__.load({
   padding: 0;
 }
 .dsh-ub-trigger:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2b6bff));
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #005CAF));
   outline-offset: -2px;
 }
 @media (hover: hover) {
@@ -560,7 +560,7 @@ window.__ModuleLoader__.load({
   cursor: pointer;
 }
 .dsh-ub-refresh svg { display: block; }
-.dsh-ub-refresh:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #2b6bff)); outline-offset: -2px; }
+.dsh-ub-refresh:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary, #005CAF)); outline-offset: -2px; }
 @media (hover: hover) {
   .dsh-ub-refresh:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 }
@@ -804,11 +804,11 @@ window.__ModuleLoader__.load({
   --line:var(--dsw-alias-border-l1,color-mix(in srgb,var(--ink) 15%,transparent));
   --paper:var(--dsw-alias-bg-layer-1,Canvas);
   --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 7%,transparent));
-  --blue:color-mix(in srgb,#446cff 78%,var(--ink));
+  --blue:#005CAF;
   --accent:var(--blue);
   --warn:color-mix(in srgb,#da8000 65%,var(--ink));
   --red:color-mix(in srgb,#e34349 76%,var(--ink));
-  --green:color-mix(in srgb,#0dba7c 70%,var(--ink));
+  --green:#227D51;
   display:flex;align-items:center;box-sizing:border-box;width:100%;min-width:0;
   color:var(--ink);padding:2px 10px;gap:2px;position:relative;
   font-family:inherit;font-size:13px;line-height:20px;font-weight:400;
@@ -824,7 +824,7 @@ window.__ModuleLoader__.load({
 .dsm-wrap .dsh-ub-root{
   --ub-track:color-mix(in srgb,var(--ink) 21%,transparent);
   --ub-good:var(--green);--ub-danger:var(--red);--ub-warn:var(--warn);--ub-accent:var(--blue);
-  --ub-accent-soft:color-mix(in srgb,var(--blue) 40%,var(--paper));
+  --ub-accent-soft:#7DB9DE;
   height:34px;flex:1;position:static;min-width:0;container-type:inline-size;
 }
 .dsm-wrap .dsh-ub-root::after{display:none}
@@ -865,8 +865,8 @@ window.__ModuleLoader__.load({
 .dsm-wrap .dsm-title{font-size:14px;line-height:22px;font-weight:600}
 .dsm-wrap .dsm-actions{justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
 .dsm-wrap .dsm-actions button{height:34px;padding:0 12px;border:1px solid var(--line);color:var(--ink)}
-.dsm-wrap .dsm-actions .dsm-primary{background:#3059d8;color:white;border-color:transparent}
-.dsm-wrap .dsm-primary:hover{background:#254bc2}
+.dsm-wrap .dsm-actions .dsm-primary{background:var(--blue);color:white;border-color:transparent}
+.dsm-wrap .dsm-primary:hover{filter:brightness(.92)}
 .dsm-wrap .dsm-primary:focus-visible{outline-color:white;outline-offset:-4px}
 .dsm-dialog p{margin:10px 0 0;color:var(--muted)}
 .dsm-wrap .dsm-choice{width:100%;height:auto;min-height:42px;text-align:left;padding:9px;gap:10px;margin-top:3px}
@@ -887,7 +887,7 @@ window.__ModuleLoader__.load({
 .dsm-wrap .dsh-ub-legend{justify-content:space-between;font-size:12px;color:var(--muted)}
 .dsm-wrap .dsh-ub-refresh{width:30px;height:30px;color:var(--muted)}
 .dsm-wrap .dsh-ub-divider{background:var(--line)}
-.dsm-wrap .dsh-ub-cal-submit{color:white;background:#3059d8}
+.dsm-wrap .dsh-ub-cal-submit{color:white;background:var(--blue)}
 .dsm-wrap .dsh-ub-calibration.dsh-ub-onboarding{border-top:0;padding-top:0;margin-top:0}
 @media(prefers-reduced-motion:reduce){.dsm-wrap *{animation:none!important;transition:none!important}}
 
@@ -1196,7 +1196,8 @@ window.__ModuleLoader__.load({
       const short=tight?tight.name+(zh&&!tight.data.limited?'余 ':' ')+(tight.data.limited?(zh?'已达限额':'at limit'):tight.data.left+'%'):'';
       const tokenText=daily?.ok?compactTokens(daily.tokens):'—';
       const message={
-        'no-key':zh?'未配置 Go 密钥':'Go key not configured',
+        'no-key':zh?'未找到 Go 密钥':'Go key not found',
+        'credential-unavailable':zh?'无法读取 DSH 凭据':'DSH credentials unavailable',
         'invalid-key':zh?'Go 密钥无效':'Invalid Go key',
         'not-covered':zh?'该密钥无 Go 订阅权限':'Key not covered by Go',
         'slow-down':zh?'请求过于频繁，稍后重试':'Too many requests. Retry later.',
@@ -1230,7 +1231,7 @@ window.__ModuleLoader__.load({
             )))):
             h('div',{role:'status'},h('div',{className:'dsm-strong'},message),
               account?.error&&h('div',{className:'dsm-sub',style:{marginTop:4}},account.error==='no-key'?
-                (zh?'在 DSH 启动环境中设置 OPENCODE_GO_API_KEY 后重启，即可查看订阅额度。':'Set OPENCODE_GO_API_KEY and restart DSH for quota data.'):
+                (zh?'请在 DSH 设置 → 模型中保存 opencode-go 的 API 密钥，然后点击刷新。':'Save the opencode-go API key in DSH Settings → Models, then refresh.'):
                 (zh?'请核对 Go 工作区、密钥和网络。':'Check the Go workspace, key and network.'))),
           h('details',{className:'dsm-go-day'},
             h('summary',null,h('span',null,zh?'本机今日 Token':'Local tokens today'),
@@ -1840,4 +1841,3 @@ window.__ModuleLoader__.load({
     };
   },
 });
-

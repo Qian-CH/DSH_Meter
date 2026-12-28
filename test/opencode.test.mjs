@@ -45,3 +45,33 @@ test('Go: cancellation during shutdown releases the request',async()=>{
  const task=ep.resource(request());ep.stop();
  assert.deepEqual(await (await task).json(),{error:'timeout'});
 });
+
+test('Go: DSH credentials resolve the configured provider reference on refresh',async()=>{
+  let value='mock-a';
+  const refs=[], sent=[];
+  const ctx={get(name){
+    assert.equal(name,'credentials');
+    return {resolve:async ref=>{refs.push(ref);return value?{value}:undefined;}};
+  }};
+  const ep=goEndpoint({ctx,send:async(url,init)=>{
+    sent.push(init.headers.Authorization);
+    return Response.json(fixture);
+  }});
+  assert.equal((await (await ep.resource(request())).json()).meters.rolling.left,70);
+  value='mock-b';
+  assert.equal((await (await ep.resource(request())).json()).meters.weekly.left,0);
+  value=undefined;
+  assert.equal((await (await ep.resource(request())).json()).error,'no-key');
+  assert.deepEqual(refs,Array(3).fill('OPENCODE_GO_API_KEY'));
+  assert.deepEqual(sent,['Bearer mock-a','Bearer mock-b']);
+  ep.stop();
+});
+
+test('Go: credential service errors are distinct from unset keys and kept private',async()=>{
+  let sends=0;
+  const ctx={get:()=>({resolve:async()=>{throw Error('private detail');}})};
+  const ep=goEndpoint({ctx,send:async()=>{sends++;}});
+  assert.deepEqual(await (await ep.resource(request())).json(),{error:'credential-unavailable'});
+  assert.equal(sends,0);
+  ep.stop();
+});

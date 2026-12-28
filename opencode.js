@@ -13,7 +13,16 @@ export function normalizeGo(data) {
   }
   return Object.keys(meters).length ? { meters, synced: Date.now() } : { error:'format' };
 }
-export function goEndpoint({ getKey = () => process.env.OPENCODE_GO_API_KEY, send = globalThis.fetch, timeout = 10000 } = {}) {
+const GO_REF = 'OPENCODE_GO_API_KEY';
+// Resolve exactly the reference used by the opencode-go provider. The DSH
+// credential service owns the choice between settings and launch environment.
+function resolveGoKey(ctx) {
+  const credentials = ctx?.get?.('credentials');
+  if (credentials == null) return process.env[GO_REF];
+  return Promise.resolve(credentials.resolve(GO_REF)).then(hit => hit?.value);
+}
+
+export function goEndpoint({ ctx, getKey = () => resolveGoKey(ctx), send = globalThis.fetch, timeout = 10000 } = {}) {
   let pending, cached, stopped = false;
   const lifetime = new AbortController();
   async function query(key) {
@@ -38,8 +47,20 @@ export function goEndpoint({ getKey = () => process.env.OPENCODE_GO_API_KEY, sen
           (request.headers.has('sec-fetch-site') && request.headers.get('sec-fetch-site')!=='same-origin'))
         return reply({error:'invalid'},403);
       if (stopped) return reply({error:'unavailable'},503);
-      const key=getKey()?.trim();
-      if (!key) return reply({error:'no-key'});
+      let key;
+      try {
+        const result = getKey();
+        const value = typeof result === 'string' ? result : await result;
+        key = value?.trim();
+      } catch {
+        cached = undefined;
+        return reply({error:'credential-unavailable'});
+      }
+      if (stopped) return reply({error:'unavailable'},503);
+      if (!key) {
+        cached = undefined;
+        return reply({error:'no-key'});
+      }
       if (cached?.key===key && Date.now()<cached.until) return reply(cached.data);
       if (pending && pending.key!==key) return reply({error:'busy'},503);
       if (!pending) {

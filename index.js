@@ -123,7 +123,7 @@ export function apply(ctx, options = {}) {
     return () => { endpoint.stop(); unregister(); };
   }, 'dsh-meter: regional quota');
   ctx.effect(() => {
-    const endpoint=goEndpoint();
+    const endpoint=goEndpoint({ ctx });
     const unregister=ctx.webServer.register({kind:'exact',path:'/api/dsh-meter/opencode-go',auth:'required',resource:endpoint.resource});
     return () => {endpoint.stop();unregister();};
   }, 'dsh-meter: OpenCode Go');
