@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const NS = 'account.usageBar';
     const USAGE_PATH = '/api/dsh-meter/usage';
+    const USAGE_FETCH_TIMEOUT_MS = 12000;
     const PANEL_ID = 'dsh-usage-bar-panel';
     const ZERO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, uncachedInput: 0, total: 0 });
     const OFFICIAL_TOP_UP = 'https://platform.deepseek.com/top_up';
@@ -1092,9 +1093,14 @@ window.__ModuleLoader__.load({
           if (usageRefreshing !== undefined) return usageRefreshing;
           const previous = usageSnapshot;
           const generation = revision;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), USAGE_FETCH_TIMEOUT_MS);
           const request = (async () => {
             try {
-              const response = await fetch(USAGE_PATH, { method: 'GET', cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } });
+              const response = await fetch(USAGE_PATH, {
+                method: 'GET', cache: 'no-store', credentials: 'same-origin',
+                headers: { accept: 'application/json' }, signal: controller.signal,
+              });
               if (!response.ok) throw new Error('usage route returned ' + response.status);
               const value = await response.json();
               if (disposed || generation !== revision) return;
@@ -1118,6 +1124,8 @@ window.__ModuleLoader__.load({
               console.error('[dsh-meter] daily usage read failed', error);
               if (usageSnapshot.status === 'ready') publishUsage({ ...usageSnapshot, stale: true });
               else publishUsage({ status: 'unavailable', tokens: ZERO_TOKENS, costYuan: null, generatedAt: 0 });
+            } finally {
+              clearTimeout(timeout);
             }
           })();
           usageRefreshing = request;

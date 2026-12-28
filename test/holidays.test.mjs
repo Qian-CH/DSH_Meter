@@ -8,6 +8,7 @@ import {
   BUNDLED_HOLIDAYS,
   HolidayCalendar,
   fetchHolidayYear,
+  holidayCachePath,
   loadHolidayCache,
   parseHolidayPayload,
   refreshHolidayCalendar,
@@ -158,5 +159,33 @@ test('holiday cache round-trips fetched years and ignores corrupt files', async 
     assert.deepEqual(unreadable.coverageYears(), []);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('refresh keeps bundled coverage when network requests fail', async () => {
+  const calendar = new HolidayCalendar();
+  const result = await refreshHolidayCalendar(calendar, {
+    now: Date.parse('2027-12-01T10:00:00+08:00'),
+    fetchImpl: async () => { throw new Error('offline'); },
+    sources: ['https://primary.test/'],
+    timeoutMs: 10,
+  });
+  assert.equal(result.changed, false);
+  assert.ok(result.results.every(item => !item.ok));
+  assert.deepEqual(calendar.coverageYears(), [2026, 2027]);
+  assert.equal(calendar.isHolidayDate('2027-02-08'), true);
+});
+
+test('holiday cache path honors DSH_PROFILE_DIR and falls back to the user home', () => {
+  const original = process.env.DSH_PROFILE_DIR;
+  try {
+    const profile = path.join(tmpdir(), 'dsh-meter-profile-cache-test');
+    process.env.DSH_PROFILE_DIR = profile;
+    assert.equal(holidayCachePath(), path.join(profile, 'cache', 'dsh-meter-holidays.json'));
+    delete process.env.DSH_PROFILE_DIR;
+    assert.ok(holidayCachePath().endsWith(path.join('cache', 'dsh-meter-holidays.json')));
+  } finally {
+    if (original === undefined) delete process.env.DSH_PROFILE_DIR;
+    else process.env.DSH_PROFILE_DIR = original;
   }
 });

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · 简体中文</p>
 
-> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `2.2.0`，适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
+> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `1.0.0+stable`（首个稳定版），适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
 
 ## 它解决什么
 
@@ -66,6 +66,8 @@ DSH 侧栏底部本来只有账号入口。DSH_Meter 在它**上方**增加一�
 - `cacheReadTokens` 计入输入总量；展示时输入 = `inputTokens` 未缓存部分 + 缓存读取 + 缓存写入，输出单列。
 - 跳过 fork 继承的事件前缀，用“会话 ID + 持久化序号”去重，因此多开页签、重连、重复轮询不会重复计费，且重启 DSH 后当日统计仍在。
 - Host 端为每个会话缓存已解析的用量摘要，并用会话观察签名（来源、游标、继承前缀长度、持久化修订号）判断是否变化；只有变化或新增的会话才重新读取完整日志。
+- 未变化的冷历史会话在 5 分钟重检窗口内不再调用 `observeSession`/`readSession`；一旦会话变为 live 或超过窗口会立即重检，避免大量历史会话拖慢每次轮询。
+- 用量聚合默认 10 秒超时：Host 超时返回 `504` 与 `usage-timeout`，客户端用量请求 12 秒中止并保留旧值、标记同步失败。
 - 节假日日历内置 2026、2027 年国务院放假安排；Host 启动后会尝试从 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 的 JSON（依次尝试 GitHub raw、jsDelivr）获取当前北京年份和下一年份，校验年份与日期后热更新，并写入 DSH 用户缓存（默认 `~/.dsh/cache/dsh-meter-holidays.json`；若环境提供了 `DSH_PROFILE_DIR`，则写到该 profile 的 `cache/dsh-meter-holidays.json`）。之后每 24 小时刷新一次，失败时保留缓存/内置数据并每 6 小时重试。新一年度安排发布后会自动纳入，无需改代码或重发版本来补 2027 这类数据。
 - 只聚合可归属到本机会话的使用量，包括可归属的子代理用量；午夜按北京时间切换自然日，不影响余额周期。
 
@@ -121,7 +123,7 @@ git clone https://github.com/Qian-CH/DSH_Meter.git
 
 - 兼容性验证：DSH Desktop `0.4.0-rc.1`（Windows）下可正常加载。中文与英文界面、浅色主题、侧栏收起窄轨、展开浮层、校准与刷新交互的原始验证环境为 DSH Desktop `0.3.0-rc.4`。
 - 插件依赖 DSH 宿主提供的 `sidebar.footer.action` 插槽、账号远程接口和本地会话查询 API。它们不是稳定的跨版本公共协议；新的 DSH 版本可能需要适配。`engines.dsh` 只声明包兼容范围，不等于逐版本实测。
-- 其他操作系统、其他 DSH 版本、深色主题以及完整键盘/读屏路径没有像上述环境一样逐项回归。欢迎通过 Issue 反馈。
+- CI 的自动化测试矩阵覆盖 Ubuntu、Windows、macOS（Node.js 24），包含节假日、Host 路由、客户端网络中断/账户切换/可见性与焦点唤醒/超时测试；`stability.yml` 每周在 Windows 和 macOS 运行 10 分钟的 Host 内存/CPU 监测。macOS 上的 DSH Desktop 界面仍未人工逐项验证，其他 DSH 版本、深色主题以及完整键盘/读屏路径也没有逐项回归。欢迎通过 Issue 反馈。
 - 今日花费是官方标价估算而非账单；只覆盖本机持久化的 DeepSeek provider 用量，其他 provider 不计入。
 - 余额周期靠余额快照推断，无法验证订单或退款，见上文盲区说明。
 - 插件自带完整简体中文和英文界面文案；另有六个语言的部分翻译，未翻译项会回退英文。
@@ -138,6 +140,8 @@ DSH_Meter/
 ├── locale/            # 插件列表的英文/中文标题与说明
 ├── icon.svg           # 原创钱包图标
 ├── test/              # Node 内置测试
+├── scripts/           # 长时内存/CPU 稳定性监测脚本
+├── .github/workflows/ # 多系统测试与定时稳定性监测
 └── package.json
 ```
 
@@ -145,10 +149,11 @@ DSH_Meter/
 
 ```powershell
 npm run check   # 对 Host 与浏览器脚本做语法检查
-npm test        # 定价、日界线、节假日刷新/缓存、Host 路由缓存与包元数据的无依赖测试
+npm test        # 定价、节假日、Host 路由、客户端生命周期与包元数据的无依赖测试
+npm run monitor:stability -- --sessions 1000 --events 40 --duration 600 --interval 5 --warmup 2
 ```
 
-CI 工作流会在每次 push 和 pull request 时执行同样两项。自动测试覆盖纯函数、包结构、节假日在线刷新/回退/缓存以及 Host 路由的增量缓存、过滤与节假日覆盖行为；宿主 UI 渲染仍需在 DSH 中人工查看。
+CI 工作流会在每次 push 和 pull request 时在 Ubuntu/Windows/macOS 上执行检查、单元测试和短时监测冒烟；定时工作流在 Windows 和 macOS 上执行 10 分钟的长时资源监测。自动测试覆盖纯函数、包结构、节假日刷新/回退/缓存、Host 路由缓存/超时、客户端网络中断恢复、账户切换、可见性/焦点唤醒与客户端超时；宿主 UI 渲染仍需在 DSH 中人工查看。
 
 ## 许可
 

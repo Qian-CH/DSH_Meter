@@ -6,7 +6,7 @@
 
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
-> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.2.0`, compatible with Windows DSH Desktop `0.4.0-rc.1` (see `engines.dsh` in `package.json` for the supported range).
+> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `1.0.0+stable` (first stable release), compatible with Windows DSH Desktop `0.4.0-rc.1` (see `engines.dsh` in `package.json` for the supported range).
 
 ## What it does
 
@@ -66,6 +66,8 @@ Counting rules:
 - `cacheReadTokens` is part of input. Displayed input = uncached `inputTokens` + cache reads + cache writes; output is shown separately.
 - The fork-inherited event prefix is skipped, and requests are deduplicated by persisted session ID + event sequence. Multiple tabs, reconnects, and repeated polling therefore do not double count; today's totals survive a DSH restart.
 - The Host caches parsed usage summaries per session and checks a lightweight observation signature (source, cursor, inherited-prefix length, durable revision). Only changed or new sessions trigger a complete log read.
+- Unchanged cold historical sessions skip `observeSession`/`readSession` for a 5-minute recheck window; they are rechecked immediately when they become live or after the window, keeping polling cheap with large histories.
+- Usage aggregation has a default 10-second timeout: the Host returns `504` with `usage-timeout`; the client aborts a usage request after 12 seconds, keeps the last value, and marks it stale.
 - The holiday calendar bundles the 2026 and 2027 State Council schedules. On startup the Host tries to fetch the current Beijing year and the next year from [holiday-cn](https://github.com/NateScarlet/holiday-cn) JSON (GitHub raw first, jsDelivr as a fallback), validates years/dates, hot-swaps the data, and writes a DSH user cache (by default `~/.dsh/cache/dsh-meter-holidays.json`; when `DSH_PROFILE_DIR` is provided, `cache/dsh-meter-holidays.json` inside that profile). It refreshes every 24 hours, keeps the cache/bundled data on failure, and retries every 6 hours. Newly published years such as 2027 are picked up without editing code or shipping a new plugin release.
 - Usage attributable to local sessions, including attributable subagents, is aggregated. The natural day changes at midnight Beijing time and never resets the balance cycle.
 
@@ -121,7 +123,7 @@ There is no settings page. Edit these values and reload DSH:
 
 - Compatibility check: loads on DSH Desktop `0.4.0-rc.1` (Windows). The English and Chinese UI, light theme, collapsed rail, expanded card, calibration, and refresh interactions were originally verified on DSH Desktop `0.3.0-rc.4`.
 - It uses DSH's `sidebar.footer.action` slot plus account remotes and local session-query APIs. These are not a stable cross-version contract; a newer DSH release may need adaptation. `engines.dsh` states the package range, not per-release verification.
-- Other operating systems, other DSH releases, dark theme, and complete keyboard/screen-reader paths have not had the same regression coverage. Please report findings in an Issue.
+- The CI test matrix covers Ubuntu, Windows, and macOS (Node.js 24), including holidays, the Host route, client network interruption/recovery, account switching, visibility/focus wake paths, and client timeout tests. `stability.yml` runs a 10-minute Host memory/CPU monitor on Windows and macOS every week. The macOS DSH Desktop UI has still not been manually checked, and other DSH releases, dark theme, and complete keyboard/screen-reader paths have not had the same regression coverage. Please report findings in an Issue.
 - Today's spend is a public-price estimate, not a bill, and only persisted local DeepSeek-provider usage is counted.
 - Cycle accounting is inferred from balance snapshots and cannot validate orders or refunds; see the blind spots above.
 - English and Simplified Chinese UI strings are complete. Six further languages have partial translations with English fallback.
@@ -138,6 +140,8 @@ DSH_Meter/
 ├── locale/            # English/Chinese plugin-list titles and descriptions
 ├── icon.svg           # original wallet icon
 ├── test/              # Node built-in tests
+├── scripts/           # long-running memory/CPU stability monitor
+├── .github/workflows/ # cross-platform tests and scheduled stability monitoring
 └── package.json
 ```
 
@@ -145,10 +149,11 @@ With Node.js 24, from the repository root:
 
 ```powershell
 npm run check   # syntax-check host and browser scripts
-npm test        # dependency-free pricing, day-boundary, holiday refresh/cache, host-route cache, and package-metadata tests
+npm test        # pricing, holiday, host-route, client-lifecycle, and package-metadata tests
+npm run monitor:stability -- --sessions 1000 --events 40 --duration 600 --interval 5 --warmup 2
 ```
 
-The CI workflow runs the same checks on every push and pull request. Automated tests cover pure functions, packaging, holiday refresh/fallback/cache behavior, and the Host route's incremental cache, filtering, and holiday-coverage behavior; host rendering still needs a visual check in DSH.
+The CI workflow runs checks, unit tests, and a short monitor smoke test on Ubuntu, Windows, and macOS for every push and pull request. The scheduled workflow runs the 10-minute resource monitor on Windows and macOS. Automated tests cover pure functions, packaging, holiday refresh/fallback/cache, Host-route caching/timeouts, client network-interruption recovery, account switching, visibility/focus wake paths, and client timeouts; host rendering still needs a visual check in DSH.
 
 ## License
 

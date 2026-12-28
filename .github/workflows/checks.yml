@@ -9,7 +9,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -20,3 +24,5 @@ jobs:
         run: npm run check
       - name: Unit and packaging tests
         run: npm test
+      - name: Stability monitor smoke test
+        run: node scripts/stability-monitor.mjs --sessions 200 --events 10 --duration 5 --interval 1 --warmup 0

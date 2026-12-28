@@ -24,6 +24,8 @@ const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Parsed usage older than this is not needed for today's window and is dropped from the cache. */
 const CACHE_RETENTION_MS = 7 * DAY_MS;
+const USAGE_TIMEOUT_MS = 10_000;
+const SESSION_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 export const inject = ['webServer', 'sessionQuery'];
 
@@ -34,6 +36,8 @@ export function apply(ctx, options = {}) {
   const calendar = new HolidayCalendar();
   /** @type {Map<string, { signature: string, entries: Array<object> }>} */
   const sessionCache = new Map();
+  const usageTimeoutMs = positiveNumber(options.usageTimeoutMs, USAGE_TIMEOUT_MS);
+  const sessionRecheckIntervalMs = positiveNumber(options.sessionRecheckIntervalMs, SESSION_RECHECK_INTERVAL_MS);
   if (options.enableHolidayRefresh !== false) {
     ctx.effect(() => {
       let disposed = false;
@@ -73,7 +77,10 @@ export function apply(ctx, options = {}) {
   let computing;
   const compute = () => {
     if (computing !== undefined) return computing;
-    computing = aggregate(ctx, sessionCache, calendar).finally(() => { computing = undefined; });
+    computing = aggregate(ctx, sessionCache, calendar, {
+      timeoutMs: usageTimeoutMs,
+      recheckIntervalMs: sessionRecheckIntervalMs,
+    }).finally(() => { computing = undefined; });
     return computing;
   };
   ctx.effect(() => ctx.webServer.register({
@@ -87,8 +94,9 @@ export function apply(ctx, options = {}) {
           headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         });
       } catch (_error) {
-        return new Response(JSON.stringify({ ok: false, error: 'usage-unavailable' }), {
-          status: 500,
+        const timedOut = _error?.code === 'USAGE_TIMEOUT';
+        return new Response(JSON.stringify({ ok: false, error: timedOut ? 'usage-timeout' : 'usage-unavailable' }), {
+          status: timedOut ? 504 : 500,
           headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         });
       }
@@ -114,100 +122,124 @@ export function beijingDayWindow(now) {
  * Complete logs are re-read only when a session's lightweight observation signature
  * (source, cursor, inherited count, durable revision) changes.
  * @param {import('@deepseek-ai/cordis').Context} ctx host context.
- * @param {Map<string, { signature: string, entries: Array<object> }>} sessionCache parsed per-session usage.
+ * @param {Map<string, { signature: string, entries: Array<object>, checkedAt: number }>} sessionCache parsed per-session usage.
  * @param {HolidayCalendar} calendar statutory-holiday schedule for the pricing check.
+ * @param {{ timeoutMs?: number, recheckIntervalMs?: number }} options aggregate limits.
  */
-async function aggregate(ctx, sessionCache, calendar) {
-  const now = Date.now();
-  const { dayStart, dayEnd } = beijingDayWindow(now);
-  const records = await ctx.sessionQuery.listSessions();
-  const activeIds = new Set();
-  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, uncachedInput: 0, total: 0 };
-  const models = new Map();
-  const unpricedModels = new Set();
-  const uncoveredYears = new Set();
-  const seen = new Set();
-  let costYuan = 0;
-  let requests = 0;
-  for (const record of records) {
-    const sessionId = record.header.id;
-    activeIds.add(sessionId);
-    const signature = await sessionSignature(ctx, sessionId);
-    const cached = sessionCache.get(sessionId);
-    let entries;
-    if (signature !== undefined && cached?.signature === signature) {
-      entries = cached.entries;
-    } else {
-      let snapshot;
-      try { snapshot = await ctx.sessionQuery.readSession(sessionId); }
-      catch { continue; }
-      entries = extractUsageEntries(snapshot, now);
-      if (signature === undefined) sessionCache.delete(sessionId);
-      else sessionCache.set(sessionId, { signature, entries });
-    }
-    for (const entry of entries) {
-      if (entry.time < dayStart || entry.time >= dayEnd) continue;
-      const key = `${sessionId}:${entry.seq}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      requests += 1;
-      tokens.uncachedInput += entry.counts.uncachedInput;
-      tokens.cacheRead += entry.counts.cacheRead;
-      tokens.cacheWrite += entry.counts.cacheWrite;
-      tokens.input += entry.inputTotal;
-      tokens.output += entry.counts.output;
-      tokens.total += entry.total;
-      const modelEntry = models.get(entry.model) ?? { model: entry.model, requests: 0, inputTokens: 0, outputTokens: 0, costYuan: 0, priced: true };
-      modelEntry.requests += 1;
-      modelEntry.inputTokens += entry.inputTotal;
-      modelEntry.outputTokens += entry.counts.output;
-      const price = MODEL_PRICES[entry.model];
-      if (price === undefined) {
-        unpricedModels.add(entry.model);
-        modelEntry.priced = false;
-      } else if (!calendar.hasYear(beijingParts(entry.time).year)) {
-        uncoveredYears.add(beijingParts(entry.time).year);
-        modelEntry.priced = false;
+async function aggregate(ctx, sessionCache, calendar, options = {}) {
+  const timeoutMs = positiveNumber(options.timeoutMs, USAGE_TIMEOUT_MS);
+  const recheckIntervalMs = positiveNumber(options.recheckIntervalMs, SESSION_RECHECK_INTERVAL_MS);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  if (typeof timeout.unref === 'function') timeout.unref();
+  const signal = controller.signal;
+  try {
+    const now = Date.now();
+    const { dayStart, dayEnd } = beijingDayWindow(now);
+    const records = await raceWithAbort(ctx.sessionQuery.listSessions(signal), signal);
+    const activeIds = new Set();
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, uncachedInput: 0, total: 0 };
+    const models = new Map();
+    const unpricedModels = new Set();
+    const uncoveredYears = new Set();
+    const seen = new Set();
+    let costYuan = 0;
+    let requests = 0;
+    for (const record of records) {
+      if (signal.aborted) throw usageTimeoutError();
+      const sessionId = record.header.id;
+      activeIds.add(sessionId);
+      const cached = sessionCache.get(sessionId);
+      const isCold = record.live === false;
+      const needsCheck = cached === undefined
+        || !isCold
+        || now - cached.checkedAt >= recheckIntervalMs;
+      let entries;
+      if (!needsCheck) {
+        entries = cached.entries;
       } else {
-        const tier = isPeakTime(entry.time, calendar) ? price.peak : price.offPeak;
-        const eventCost = (
-          entry.counts.cacheRead * tier.cacheHit
-          + (entry.counts.uncachedInput + entry.counts.cacheWrite) * tier.cacheMiss
-          + entry.counts.output * tier.output
-        ) / PRICING_INFO.unitTokens;
-        costYuan += eventCost;
-        modelEntry.costYuan += eventCost;
+        const signature = await sessionSignature(ctx, sessionId, signal);
+        if (signature !== undefined && cached?.signature === signature) {
+          cached.checkedAt = now;
+          entries = cached.entries;
+        } else {
+          let snapshot;
+          try { snapshot = await raceWithAbort(ctx.sessionQuery.readSession(sessionId), signal); }
+          catch (error) {
+            if (signal.aborted) throw usageTimeoutError();
+            continue;
+          }
+          entries = extractUsageEntries(snapshot, now);
+          if (signature === undefined) sessionCache.delete(sessionId);
+          else sessionCache.set(sessionId, { signature, entries, checkedAt: now });
+        }
       }
-      models.set(entry.model, modelEntry);
+      for (const entry of entries) {
+        if (entry.time < dayStart || entry.time >= dayEnd) continue;
+        const key = `${sessionId}:${entry.seq}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        requests += 1;
+        tokens.uncachedInput += entry.counts.uncachedInput;
+        tokens.cacheRead += entry.counts.cacheRead;
+        tokens.cacheWrite += entry.counts.cacheWrite;
+        tokens.input += entry.inputTotal;
+        tokens.output += entry.counts.output;
+        tokens.total += entry.total;
+        const modelEntry = models.get(entry.model) ?? { model: entry.model, requests: 0, inputTokens: 0, outputTokens: 0, costYuan: 0, priced: true };
+        modelEntry.requests += 1;
+        modelEntry.inputTokens += entry.inputTotal;
+        modelEntry.outputTokens += entry.counts.output;
+        const price = MODEL_PRICES[entry.model];
+        if (price === undefined) {
+          unpricedModels.add(entry.model);
+          modelEntry.priced = false;
+        } else if (!calendar.hasYear(beijingParts(entry.time).year)) {
+          uncoveredYears.add(beijingParts(entry.time).year);
+          modelEntry.priced = false;
+        } else {
+          const tier = isPeakTime(entry.time, calendar) ? price.peak : price.offPeak;
+          const eventCost = (
+            entry.counts.cacheRead * tier.cacheHit
+            + (entry.counts.uncachedInput + entry.counts.cacheWrite) * tier.cacheMiss
+            + entry.counts.output * tier.output
+          ) / PRICING_INFO.unitTokens;
+          costYuan += eventCost;
+          modelEntry.costYuan += eventCost;
+        }
+        models.set(entry.model, modelEntry);
+      }
     }
+    for (const sessionId of sessionCache.keys()) {
+      if (!activeIds.has(sessionId)) sessionCache.delete(sessionId);
+    }
+    const priced = unpricedModels.size === 0 && uncoveredYears.size === 0;
+    return {
+      dayStart,
+      dayEnd,
+      generatedAt: now,
+      requests,
+      tokens,
+      // Spec: show "—" instead of an incomplete or unreliable money estimate.
+      costYuan: priced ? Math.round(costYuan * 1_000_000) / 1_000_000 : null,
+      priced,
+      unpricedModels: [...unpricedModels],
+      uncoveredHolidayYears: [...uncoveredYears].sort((a, b) => a - b),
+      pricing: {
+        source: PRICING_INFO.source,
+        retrievedAt: PRICING_INFO.retrievedAt,
+        currency: PRICING_INFO.currency,
+        timeZone: PRICING_INFO.timeZone,
+        holidayCoverageYears: calendar.coverageYears(),
+      },
+      models: [...models.values()].map(entry => ({
+        ...entry,
+        costYuan: entry.priced ? Math.round(entry.costYuan * 1_000_000) / 1_000_000 : null,
+      })),
+    };
+  } finally {
+    clearTimeout(timeout);
   }
-  for (const sessionId of sessionCache.keys()) {
-    if (!activeIds.has(sessionId)) sessionCache.delete(sessionId);
-  }
-  const priced = unpricedModels.size === 0 && uncoveredYears.size === 0;
-  return {
-    dayStart,
-    dayEnd,
-    generatedAt: now,
-    requests,
-    tokens,
-    // Spec: show "—" instead of an incomplete or unreliable money estimate.
-    costYuan: priced ? Math.round(costYuan * 1_000_000) / 1_000_000 : null,
-    priced,
-    unpricedModels: [...unpricedModels],
-    uncoveredHolidayYears: [...uncoveredYears].sort((a, b) => a - b),
-    pricing: {
-      source: PRICING_INFO.source,
-      retrievedAt: PRICING_INFO.retrievedAt,
-      currency: PRICING_INFO.currency,
-      timeZone: PRICING_INFO.timeZone,
-      holidayCoverageYears: calendar.coverageYears(),
-    },
-    models: [...models.values()].map(entry => ({
-      ...entry,
-      costYuan: entry.priced ? Math.round(entry.costYuan * 1_000_000) / 1_000_000 : null,
-    })),
-  };
 }
 
 /**
@@ -215,21 +247,57 @@ async function aggregate(ctx, sessionCache, calendar) {
  * the event log unless events are read, so unchanged sessions stay cheap between polls.
  * @param {import('@deepseek-ai/cordis').Context} ctx host context.
  * @param {string} sessionId logical session id.
+ * @param {AbortSignal} signal aggregate timeout signal.
  * @returns {Promise<string | undefined>} signature, or undefined when observation is unavailable.
  */
-async function sessionSignature(ctx, sessionId) {
+async function sessionSignature(ctx, sessionId, signal) {
   const query = ctx.sessionQuery;
   if (typeof query.observeSession !== 'function') return undefined;
+  if (signal?.aborted) throw usageTimeoutError();
   let observation;
-  try { observation = await query.observeSession(sessionId, { projectionMode: 'none' }); }
-  catch { return undefined; }
+  try { observation = await raceWithAbort(query.observeSession(sessionId, { projectionMode: 'none', signal }), signal); }
+  catch (error) {
+    if (signal?.aborted || error?.code === 'USAGE_TIMEOUT') throw usageTimeoutError();
+    return undefined;
+  }
   try {
     const revision = observation.revision === undefined ? '' : String(observation.revision);
     const inherited = Number.isFinite(observation.inheritedEventCount) ? observation.inheritedEventCount : 0;
     return `${observation.source}:${observation.cursor}:${inherited}:${revision}`;
   } finally {
-    try { observation.dispose(); } catch { /* observation disposal is best-effort */ }
+    try { observation[Symbol.dispose](); } catch { /* observation disposal is best-effort */ }
   }
+}
+
+function usageTimeoutError() {
+  const error = new Error('usage request timed out');
+  error.code = 'USAGE_TIMEOUT';
+  return error;
+}
+
+function raceWithAbort(promise, signal) {
+  if (signal === undefined) return promise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      callback(value);
+    };
+    const onAbort = () => finish(reject, usageTimeoutError());
+    if (signal.aborted) {
+      onAbort();
+      promise.then(() => {}, () => {});
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(value => finish(resolve, value), error => finish(reject, error));
+  });
+}
+
+function positiveNumber(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 /**

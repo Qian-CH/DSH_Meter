@@ -31,32 +31,42 @@ function usageEvent(seq, time, options = {}) {
   };
 }
 
-function createHarness(initialSessions, { observe = true } = {}) {
+function createHarness(initialSessions, { observe = true, sessionRecheckIntervalMs } = {}) {
   const sessions = new Map(Object.entries(initialSessions).map(([id, session]) => [
     id,
     { inheritedEventCount: 0, revision: 1, ...session },
   ]));
   const stats = { listCalls: 0, observeCalls: 0, readCalls: 0 };
+  const leases = { opened: 0, released: 0 };
+  const readErrorIds = new Set();
   const routes = [];
   const query = {
     async listSessions() {
       stats.listCalls += 1;
-      return [...sessions.keys()].map(id => ({ header: { id } }));
+      return [...sessions.keys()].map(id => ({ header: { id }, live: sessions.get(id).live !== false }));
     },
     async observeSession(id, options) {
       stats.observeCalls += 1;
-      assert.deepEqual(options, { projectionMode: 'none' });
+      assert.equal(options.projectionMode, 'none');
+      assert.ok(options.signal instanceof AbortSignal);
       const session = sessions.get(id);
+      leases.opened += 1;
+      let released = false;
       return {
         source: 'live',
         cursor: session.events.at(-1)?.seq ?? -1,
         inheritedEventCount: session.inheritedEventCount,
         revision: session.revision,
-        dispose() {},
+        [Symbol.dispose]() {
+          if (released) return;
+          released = true;
+          leases.released += 1;
+        },
       };
     },
     async readSession(id) {
       stats.readCalls += 1;
+      if (readErrorIds.has(id)) throw new Error('read failed');
       const session = sessions.get(id);
       return {
         session: { id },
@@ -71,13 +81,15 @@ function createHarness(initialSessions, { observe = true } = {}) {
     webServer: { register(route) { routes.push(route); return () => {}; } },
     sessionQuery: query,
   };
-  apply(ctx, { enableHolidayRefresh: false });
+  const applyOptions = { enableHolidayRefresh: false };
+  if (sessionRecheckIntervalMs !== undefined) applyOptions.sessionRecheckIntervalMs = sessionRecheckIntervalMs;
+  apply(ctx, applyOptions);
   assert.equal(routes.length, 1);
   const usage = async () => {
     const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage'));
     return { status: response.status, body: await response.json() };
   };
-  return { usage, sessions, stats };
+  return { usage, sessions, stats, leases, readErrorIds };
 }
 
 async function withNow(now, fn) {
@@ -130,6 +142,7 @@ test('the usage route caches unchanged sessions and rereads only changed ones', 
     const sixth = await harness.usage();
     assert.equal(sixth.body.tokens.total, 72);
     assert.equal(harness.stats.readCalls, 5);
+    assert.equal(harness.leases.released, harness.leases.opened);
   });
 });
 
@@ -202,4 +215,104 @@ test('a query service without observeSession remains functional without stale ca
     assert.equal(harness.stats.readCalls, 2);
     assert.equal(harness.stats.observeCalls, 0);
   });
+});
+
+test('observation leases are released even when reading a session fails', async () => {
+  const harness = createHarness({
+    a: { events: [usageEvent(1, NOW)] },
+    b: { events: [usageEvent(1, NOW)] },
+  });
+  harness.readErrorIds.add('b');
+
+  await withNow(NOW, async () => {
+    const { status, body } = await harness.usage();
+    assert.equal(status, 200);
+    assert.equal(body.ok, true);
+    assert.equal(body.requests, 1);
+    assert.equal(harness.leases.opened, 2);
+    assert.equal(harness.leases.released, 2);
+  });
+});
+
+test('unchanged cold historical sessions skip observation until the recheck window', async () => {
+  const harness = createHarness(
+    { old: { live: false, events: [usageEvent(1, NOW)] } },
+    { sessionRecheckIntervalMs: 60_000 },
+  );
+
+  await withNow(NOW, async () => {
+    let result = await harness.usage();
+    assert.equal(result.body.tokens.total, 18);
+    assert.equal(harness.stats.observeCalls, 1);
+    assert.equal(harness.stats.readCalls, 1);
+
+    harness.sessions.get('old').events.push(usageEvent(2, NOW));
+    result = await harness.usage();
+    assert.equal(result.body.tokens.total, 18);
+    assert.equal(harness.stats.observeCalls, 1);
+    assert.equal(harness.stats.readCalls, 1);
+
+    await withNow(NOW + 61_000, async () => {
+      result = await harness.usage();
+      assert.equal(result.body.tokens.total, 36);
+      assert.equal(harness.stats.observeCalls, 2);
+      assert.equal(harness.stats.readCalls, 2);
+    });
+
+    const session = harness.sessions.get('old');
+    session.live = true;
+    session.events.push(usageEvent(3, NOW));
+    await withNow(NOW + 62_000, async () => {
+      result = await harness.usage();
+      assert.equal(result.body.tokens.total, 54);
+      assert.equal(harness.stats.observeCalls, 3);
+      assert.equal(harness.stats.readCalls, 3);
+    });
+  });
+});
+
+test('usage route returns 504 when session enumeration hangs past its timeout', async () => {
+  const routes = [];
+  const ctx = {
+    effect(fn) { return fn(); },
+    webServer: { register(route) { routes.push(route); return () => {}; } },
+    sessionQuery: {
+      listSessions() { return new Promise(() => {}); },
+      observeSession() { throw new Error('unexpected observe'); },
+      readSession() { throw new Error('unexpected read'); },
+    },
+  };
+  apply(ctx, { enableHolidayRefresh: false, usageTimeoutMs: 25 });
+  const started = Date.now();
+  const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage'));
+  const elapsed = Date.now() - started;
+  assert.equal(response.status, 504);
+  assert.deepEqual(await response.json(), { ok: false, error: 'usage-timeout' });
+  assert.ok(elapsed < 500, `expected quick timeout, got ${elapsed}ms`);
+});
+
+test('usage route returns 504 when reading a session hangs and releases its lease', async () => {
+  const routes = [];
+  let released = 0;
+  const ctx = {
+    effect(fn) { return fn(); },
+    webServer: { register(route) { routes.push(route); return () => {}; } },
+    sessionQuery: {
+      async listSessions() { return [{ header: { id: 'slow' }, live: true }]; },
+      async observeSession() {
+        return {
+          source: 'live',
+          cursor: 0,
+          inheritedEventCount: 0,
+          revision: 1,
+          [Symbol.dispose]() { released += 1; },
+        };
+      },
+      readSession() { return new Promise(() => {}); },
+    },
+  };
+  apply(ctx, { enableHolidayRefresh: false, usageTimeoutMs: 25 });
+  const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage'));
+  assert.equal(response.status, 504);
+  assert.equal(released, 1);
 });

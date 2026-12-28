@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-meter",
-  "version": "2.2.0",
+  "version": "1.0.0+stable",
   "private": true,
   "description": "DSH_Meter: dual-ring sidebar usage bar with balance cycle, official top-up entry, calibration, and today's token/cost details.",
   "license": "MIT",
@@ -23,8 +23,9 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check pricing.js && node --check client.js",
-    "test": "node --test"
+    "check": "node --check index.js && node --check pricing.js && node --check holidays.js && node --check client.js && node --check scripts/stability-monitor.mjs",
+    "test": "node --test",
+    "monitor:stability": "node scripts/stability-monitor.mjs"
   },
   "exports": {
     ".": "./index.js",
