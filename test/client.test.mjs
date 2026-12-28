@@ -51,7 +51,7 @@ const usagePayload = () => ({
 });
 const usageResponse = async () => ({ ok: true, status: 200, json: async () => usagePayload() });
 
-function createHarness({ state = signedInState, accountId = 'acct-A', balance = '100', fetch = usageResponse } = {}) {
+function createHarness({ state = signedInState, accountId = 'acct-A', balance = '100', fetch = usageResponse, selection } = {}) {
   windowListeners.clear();
   documentListeners.clear();
   documentStub.visibilityState = 'visible';
@@ -103,6 +103,7 @@ function createHarness({ state = signedInState, accountId = 'acct-A', balance = 
       register(value) { registration = value; return () => {}; },
     },
   };
+  if (selection) ctx.inject = (_keys, setup) => setup({ ...selection, effect: ctx.effect });
   const plugin = capturedModule.factory(name => {
     if (name === 'react') return reactStub;
     throw new Error(`unexpected require: ${name}`);
@@ -116,6 +117,7 @@ function createHarness({ state = signedInState, accountId = 'acct-A', balance = 
     const hooks = registration.inject().hooks;
     return { balance: hooks.balance.getSnapshot(), usage: hooks.usage.getSnapshot() };
   };
+  const actions = () => registration.inject();
   const emit = async (name, ...args) => {
     const results = [];
     for (const fn of [...(handlers.get(name) ?? [])]) results.push(fn(...args));
@@ -133,7 +135,7 @@ function createHarness({ state = signedInState, accountId = 'acct-A', balance = 
     globalThis.fetch = realFetch;
   };
   return {
-    flush, snapshot, emit, setFetch, setAccount, setState, dispose, counts,
+    flush, snapshot, actions, emit, setFetch, setAccount, setState, dispose, counts,
     triggerVisibility: async visible => {
       documentStub.visibilityState = visible ? 'visible' : 'hidden';
       dispatch(documentListeners, 'visibilitychange');
@@ -269,4 +271,153 @@ test('client aborts a hanging usage request after its timeout and marks the snap
     console.error = originalError;
     harness.dispose();
   }
+});
+
+test('new account starts with a pending cycle instead of auto-using the current balance', async () => {
+  const harness = createHarness({ accountId: 'acct-onboarding', balance: '19' });
+  try {
+    await harness.flush();
+    let snap = harness.snapshot();
+    assert.equal(snap.balance.status, 'ready');
+    assert.equal(snap.balance.cycle.source, 'pending');
+    assert.equal(snap.balance.cycle.limit, null);
+
+    assert.equal(harness.actions().calibrateLimit('19.00', 'initial'), true);
+    snap = harness.snapshot();
+    assert.equal(snap.balance.cycle.source, 'initial');
+    assert.equal(snap.balance.cycle.limit, '19.00');
+  } finally {
+    harness.dispose();
+  }
+});
+
+test('initial limit can be entered manually and persists across reload', async () => {
+  const first = createHarness({ accountId: 'acct-manual', balance: '19' });
+  await first.flush();
+  assert.equal(first.actions().calibrateLimit('50', 'manual'), true);
+  assert.equal(first.snapshot().balance.cycle.source, 'manual');
+  first.dispose();
+
+  const second = createHarness({ accountId: 'acct-manual', balance: '19' });
+  try {
+    await second.flush();
+    const snap = second.snapshot();
+    assert.equal(snap.balance.cycle.source, 'manual');
+    assert.equal(snap.balance.cycle.limit, '50');
+  } finally {
+    second.dispose();
+  }
+});
+
+test('decline is sticky until the provider changes and stale confirmations are ignored', async () => {
+  const h = createHarness();
+  try {
+    await h.flush();
+    const { modes } = h.actions();
+    const state = modes.getSnapshot;
+    modes.detect('s','qoder');
+    const old = state().proposal;
+    assert.equal(state().mode,'ds');
+    modes.answer(old,false);
+    modes.detect('s','qoder');
+    assert.equal(state().proposal,null);
+    modes.detect('s','custom');
+    assert.equal(state().proposal,null);
+    modes.detect('s','qodercn');
+    modes.answer(old,true);
+    assert.equal(state().mode,'ds');
+    modes.answer(state().proposal,true);
+    assert.equal(state().mode,'cn');
+    assert.equal(h.snapshot().balance.status,'hidden');
+    const count = {...h.counts};
+    await h.triggerFocus();
+    assert.deepEqual(h.counts,count);
+    modes.detect('s','deepseek-account');
+    assert.equal(state().mode,'cn');
+    modes.answer(state().proposal,true);
+    await h.flush();
+    assert.equal(state().mode,'ds');
+    assert.equal(h.snapshot().balance.status,'ready');
+  } finally { h.dispose(); }
+});
+
+test('active model store debounces rapid changes, invalidates dialogs and detaches',async()=>{
+  let current = 'qoder';
+  const listeners = new Set();
+  const subscribe = fn => { listeners.add(fn);return ()=>listeners.delete(fn); };
+  const store = { subscribe,getSnapshot:()=>({status:'ready',routable:true,current:{provider:current}}) };
+  const h = createHarness({selection:{
+    sessions:{list:{subscribe,getSnapshot:()=>({byId:{s:{id:'s',retainedBy:{mainView:1}}}})}},
+    modelDirectories:{directoryFor:()=>({store})}
+  }});
+  try {
+    const {modes} = h.actions();
+    const change = provider => {current=provider;for (const fn of listeners) fn();};
+    change('qodercn');
+    change('qoder');
+    assert.equal(modes.getSnapshot().proposal,null);
+    await new Promise(resolve=>realSetTimeout(resolve,510));
+    const old=modes.getSnapshot().proposal;
+    assert.equal(old.target,'intl');
+    change('deepseek-account');
+    modes.answer(old,true);
+    assert.equal(modes.getSnapshot().mode,'ds');
+    assert.equal(modes.getSnapshot().proposal,null);
+  } finally { h.dispose(); }
+  assert.equal(listeners.size,0);
+});
+
+test('Qoder can be selected independently of a DeepSeek sign-in',async()=>{
+  const h = createHarness({state:{}});
+  try {
+    const {modes}=h.actions();
+    modes.ask('intl');
+    assert.equal(modes.getSnapshot().mode,'ds');
+    modes.answer(modes.getSnapshot().proposal,true);
+    assert.equal(modes.getSnapshot().mode,'intl');
+    await h.setState(signedInState);
+    assert.equal(h.snapshot().balance.status,'hidden');
+    assert.equal(h.counts.balance,0);
+  } finally {h.dispose();}
+});
+
+
+test('custom provider mapping requires consent and can be forgotten',async()=>{
+  const h=createHarness();
+  try {
+    const {modes:m}=h.actions();
+    const state=m.getSnapshot;
+    m.detect('s','my-custom');
+    assert.equal(state().proposal,null);
+    m.bind('cn');
+    m.answer(state().proposal,false);
+    assert.equal(state().detected.target,undefined);
+    m.bind('intl');
+    m.answer(state().proposal,true);
+    m.detect('s','deepseek-account');
+    m.answer(state().proposal,true);
+    m.detect('s','my-custom');
+    assert.equal(state().proposal.target,'intl');
+    m.answer(state().proposal,false);
+    m.forget();
+    m.detect('b','my-custom');
+    assert.equal(state().proposal,null);
+  } finally {h.dispose();}
+});
+
+test('OpenCode Go is separate from Zen and changes only with confirmation',async()=>{
+  const h=createHarness();
+  try {
+    const {modes:m}=h.actions();
+    m.detect('s','opencode');assert.equal(m.getSnapshot().proposal,null);
+    m.detect('s','opencode-go');assert.equal(m.getSnapshot().mode,'ds');
+    m.answer(m.getSnapshot().proposal,false);
+    m.detect('s','opencode-go');assert.equal(m.getSnapshot().proposal,null);
+    m.detect('s','deepseek-go-custom');assert.equal(m.getSnapshot().proposal,null);
+    m.bind('go');m.answer(m.getSnapshot().proposal,true);
+    assert.equal(m.getSnapshot().mode,'go');assert.equal(h.snapshot().balance.status,'hidden');
+    m.detect('s','deepseek-official');assert.equal(m.getSnapshot().mode,'go');
+    m.answer(m.getSnapshot().proposal,true);await h.flush();
+    assert.equal(h.snapshot().balance.status,'ready');
+  } finally {h.dispose();}
 });

@@ -84,9 +84,9 @@ function createHarness(initialSessions, { observe = true, sessionRecheckInterval
   const applyOptions = { enableHolidayRefresh: false };
   if (sessionRecheckIntervalMs !== undefined) applyOptions.sessionRecheckIntervalMs = sessionRecheckIntervalMs;
   apply(ctx, applyOptions);
-  assert.equal(routes.length, 1);
-  const usage = async () => {
-    const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage'));
+  assert.deepEqual(routes.map(r=>r.path), ['/api/dsh-meter/usage','/api/dsh-meter/qoder','/api/dsh-meter/opencode-go']);
+  const usage = async (headers) => {
+    const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage',{headers}));
     return { status: response.status, body: await response.json() };
   };
   return { usage, sessions, stats, leases, readErrorIds };
@@ -315,4 +315,27 @@ test('usage route returns 504 when reading a session hangs and releases its leas
   const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage'));
   assert.equal(response.status, 504);
   assert.equal(released, 1);
+});
+
+test('same DeepSeek model on Go, direct and unknown routes is counted only once per billing source',async()=>{
+  const h=createHarness({a:{events:['deepseek-account','opencode-go','deepseek-go-custom','other','','opencode_go','deepseek-official'].map((provider,i)=>usageEvent(i+1,NOW,{provider,model:'deepseek-flash'}))}});
+  await withNow(NOW,async()=>{
+    const ds=(await h.usage()).body;
+    assert.equal(ds.requests,2);assert.equal(ds.tokens.total,36);assert.ok(!('other' in ds));
+    const go=(await h.usage({'x-dsh-meter-go':'local'})).body;
+    assert.equal(go.requests,2);assert.equal(go.tokens,36);assert.equal(go.deepseekTokens,36);assert.ok(!('costYuan' in go));
+    const custom=(await h.usage({'x-dsh-meter-go':'local','x-dsh-meter-provider':'deepseek-go-custom'})).body;
+    assert.equal(custom.requests,3);assert.equal(custom.tokens,54);
+    const check=(await h.usage({'x-dsh-meter-go':'local','x-dsh-meter-provider':'opencode-go'})).body;
+    assert.equal(check.requests,2);assert.equal(h.stats.readCalls,1);
+  });
+});
+
+test('multi-model Go daily total contains the DeepSeek subtotal without pricing',async()=>{
+  const h=createHarness({a:{events:['deepseek-v4-pro','opencode-go/deepseek-v4.1-flash','kimi-k3'].map((model,i)=>usageEvent(i+1,NOW,{provider:'opencode-go',model}))}});
+  await withNow(NOW,async()=>{
+    const go=(await h.usage({'x-dsh-meter-go':'local'})).body;
+    assert.equal(go.tokens,54);assert.equal(go.deepseekTokens,36);
+    assert.equal((await h.usage()).body.requests,0);
+  });
 });

@@ -1,3 +1,6 @@
+import { goEndpoint } from './opencode.js';
+const OFFICIAL_DS = new Set(['deepseek','deepseek-account','deepseek-official']);
+import { quotaEndpoint } from './qoder.js';
 /**
  * Host half of DSH_Meter, a compact usage bar for the DSH sidebar.
  * Aggregates today's provider-reported usage from persisted DSH sessions and
@@ -86,9 +89,20 @@ export function apply(ctx, options = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: USAGE_PATH,
-    resource: async () => {
+    resource: async (request) => {
       try {
-        const value = await compute();
+        const { other, ...value } = await compute();
+        if (request?.headers?.get('x-dsh-meter-go') === 'local') {
+          const custom = request.headers.get('x-dsh-meter-provider');
+          const ids = new Set(['opencode-go','opencode_go']);
+          if (custom && custom.length <= 2048) ids.add(decodeURIComponent(custom));
+          let requests=0, tokens=0, deepseekTokens=0;
+          for (const id of ids) {
+            const row=other.get(id);
+            if (row) { requests+=row.requests;tokens+=row.tokens;deepseekTokens+=row.deepseekTokens; }
+          }
+          return Response.json({ok:true,requests,tokens,deepseekTokens,generatedAt:value.generatedAt}, {headers:{'cache-control':'no-store'}});
+        }
         return new Response(JSON.stringify({ ok: true, ...value }), {
           status: 200,
           headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -102,6 +116,17 @@ export function apply(ctx, options = {}) {
       }
     },
   }), 'dsh-meter: daily usage route');
+  ctx.effect(() => {
+    const endpoint = quotaEndpoint();
+    const unregister = ctx.webServer.register({ kind: 'exact', path: '/api/dsh-meter/qoder',
+      auth: 'required', resource: endpoint.resource });
+    return () => { endpoint.stop(); unregister(); };
+  }, 'dsh-meter: regional quota');
+  ctx.effect(() => {
+    const endpoint=goEndpoint();
+    const unregister=ctx.webServer.register({kind:'exact',path:'/api/dsh-meter/opencode-go',auth:'required',resource:endpoint.resource});
+    return () => {endpoint.stop();unregister();};
+  }, 'dsh-meter: OpenCode Go');
 }
 
 /**
@@ -140,6 +165,7 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
     const activeIds = new Set();
     const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, uncachedInput: 0, total: 0 };
     const models = new Map();
+    const other = new Map();
     const unpricedModels = new Set();
     const uncoveredYears = new Set();
     const seen = new Set();
@@ -179,6 +205,15 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
         const key = `${sessionId}:${entry.seq}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        if (!OFFICIAL_DS.has(entry.provider)) {
+          const row=other.get(entry.provider) ?? {requests:0,tokens:0,deepseekTokens:0};
+          row.requests++;
+          row.tokens+=entry.total;
+          // Only a display breakdown after provider isolation, never used for billing.
+          if (/(?:^|\/)deepseek(?:[-_.\s/]|$)/i.test(entry.model)) row.deepseekTokens+=entry.total;
+          other.set(entry.provider,row);
+          continue;
+        }
         requests += 1;
         tokens.uncachedInput += entry.counts.uncachedInput;
         tokens.cacheRead += entry.counts.cacheRead;
@@ -215,6 +250,7 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
     }
     const priced = unpricedModels.size === 0 && uncoveredYears.size === 0;
     return {
+      other,
       dayStart,
       dayEnd,
       generatedAt: now,
@@ -328,9 +364,9 @@ function extractUsageEntries(snapshot, now) {
     const source = event.data?.message?.source ?? event.data?.source;
     const model = typeof source?.model === 'string' && source.model.length > 0 ? source.model : 'unknown';
     const provider = typeof source?.provider === 'string' ? source.provider : '';
-    // The bar covers this account's DeepSeek routes only.
-    if (provider !== '' && !provider.startsWith('deepseek')) continue;
-    entries.push({ seq: event.seq, time: event.time, model, counts, inputTotal, total });
+    // Never infer a billing source from a model name or a broad prefix.
+    if (!provider) continue;
+    entries.push({ provider, seq: event.seq, time: event.time, model, counts, inputTotal, total });
   }
   return entries;
 }

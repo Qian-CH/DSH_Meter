@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-meter",
-  "version": "1.0.0+stable",
+  "version": "1.1.0-rc5",
   "private": true,
-  "description": "DSH_Meter: dual-ring sidebar usage bar with balance cycle, official top-up entry, calibration, and today's token/cost details.",
+  "description": "DeepSeek, Qoder and OpenCode Go usage meters for DSH",
   "license": "MIT",
   "author": "Qian-CH",
   "homepage": "https://github.com/Qian-CH/DSH_Meter#readme",
@@ -23,7 +23,7 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check pricing.js && node --check holidays.js && node --check client.js && node --check scripts/stability-monitor.mjs",
+    "check": "node --check index.js && node --check pricing.js && node --check holidays.js && node --check client.js && node --check scripts/stability-monitor.mjs && node --check qoder.js && node --check opencode.js",
     "test": "node --test",
     "monitor:stability": "node scripts/stability-monitor.mjs"
   },
@@ -43,7 +43,11 @@
     "icon.svg",
     "README.md",
     "README.en.md",
-    "LICENSE"
+    "LICENSE",
+    "qoder.js",
+    "NOTICE.md",
+    "使用说明.md",
+    "opencode.js"
   ],
   "engines": {
     "dsh": "^0.4.0-rc.1"
@@ -60,7 +64,8 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-settings-account"
+        "@deepseek-ai/dsh-client-ui-settings-account",
+        "@deepseek-ai/dsh-client-ui-model-selection"
       ]
     }
   }

@@ -1,3 +1,6 @@
+# Three-mode 1.1.0-rc5
+See [Preview instructions](使用说明.md) for OpenCode Go and Qoder. The historical DeepSeek guide below describes the old release.
+
 # DSH_Meter · a compact usage bar for DSH
 
 <p align="center"><img src="icon.svg" width="76" height="76" alt="DSH_Meter icon"></p>
@@ -22,7 +25,7 @@ DSH_Meter adds a 28 px row **above** DSH's native sidebar account entry without 
 ## Expanded card
 
 1. **Account balance**, read from the signed-in DSH account.
-2. **Cycle limit / remaining percentage**, a local estimate that resets when a top-up is detected, or can be set by hand.
+2. **Cycle limit / remaining percentage**, a local estimate. On first use the plugin asks whether to use the current balance as the initial limit or lets you enter one; it then resets when a top-up is detected or can be calibrated by hand.
 3. **Today's estimated spend**, marked with `≈`, using official list prices and peak/off-peak completion time.
 4. **Today's tokens**, the full integer plus compact input/output legend.
 5. **Sync status and actions**: last update, refresh, and `Calibrate limit`. A failed read keeps the last successful value and marks it stale.
@@ -43,13 +46,13 @@ Unknown or stale data never raises a warning. Stale data keeps the last known va
 
 **“Cycle limit” is a local display reference, not an official DeepSeek quota or proof of a top-up order.** It gives “how much of this cycle is left?” a stable denominator.
 
-- **First observation:** the first valid positive usable balance becomes the temporary limit (`source: initial`). Normal spending decreases the remaining balance, never the limit. Crossing midnight, refreshing, restarting, or calibrating does not reset it implicitly. If the first observation is zero, limit and remaining percentage show `—` until funds arrive.
+- **First setup:** the plugin no longer silently turns the current balance into the limit. After the first balance read it opens the card and asks whether to use the current balance as the initial limit (`source: initial`), or lets you enter the total after the last top-up (`source: manual`). Until confirmed, `limit` is empty and the remaining percentage shows `—`; no guessed value is written. DSH currently exposes no recharge/order-history API, so the plugin cannot automatically fetch the last year's recharge records; manual entry is the fallback. If the first balance is zero, enter an initial limit manually or wait for funds.
 - **Usable balance** sums the recharge wallet and positive granted bonus funds. Whether a top-up occurred depends only on the recharge wallet (`normal_wallets`), so a bonus-only change never starts a new cycle.
 - **Automatic top-up detection:** when the recharge wallet rises above the previous observation, the plugin records the pre-rise recharge value and first observed new total. After about 1.2 seconds it makes a fresh, independent balance request. Only if the recharge wallet is still above its pre-rise value does it commit `max(first observed total, rechecked total)` as the new limit and update the recharge baseline (`source: auto`). A failed recheck waits for another independent valid observation; cached values never confirm a top-up.
 - **Manual calibration:** `Calibrate limit` lets you accept the current positive balance as 100%, or enter the actual positive total after a top-up. Confirm applies immediately (`source: manual`); cancel changes nothing. This only adjusts the local ratio and never touches funds or usage records.
 - **Account isolation:** records are stored in browser `localStorage` under prefix `dsh.usageBar.cycle.v1:` using a stable account profile ID and currency. A record contains the limit, last recharge-wallet balance, update time, and source. Without a reliable profile ID it stays in memory only and never carries across accounts. Sign-out or a switch to another account advances a generation and discards late responses from the old one.
 
-The inference has blind spots. If spending immediately offsets a top-up before the next balance read, it may go undetected. DSH's balance API exposes no orders, refunds, or billing periods. Treat the limit as a display aid and DeepSeek's billing page as authoritative.
+The inference has blind spots. If spending immediately offsets a top-up before the next balance read, it may go undetected. DSH's balance API exposes no orders, refunds, billing periods, or recharge history. Treat the limit as a display aid and DeepSeek's billing page as authoritative.
 
 ## Data sources
 
@@ -125,6 +128,7 @@ There is no settings page. Edit these values and reload DSH:
 - It uses DSH's `sidebar.footer.action` slot plus account remotes and local session-query APIs. These are not a stable cross-version contract; a newer DSH release may need adaptation. `engines.dsh` states the package range, not per-release verification.
 - The CI test matrix covers Ubuntu, Windows, and macOS (Node.js 24), including holidays, the Host route, client network interruption/recovery, account switching, visibility/focus wake paths, and client timeout tests. `stability.yml` runs a 10-minute Host memory/CPU monitor on Windows and macOS every week. The macOS DSH Desktop UI has still not been manually checked, and other DSH releases, dark theme, and complete keyboard/screen-reader paths have not had the same regression coverage. Please report findings in an Issue.
 - Today's spend is a public-price estimate, not a bill, and only persisted local DeepSeek-provider usage is counted.
+- Balance and account data depend on DSH's signed-in DeepSeek official account (`ctx.remote.account`), and usage only counts local records whose provider name starts with `deepseek`. With only a non-official DeepSeek API package or a third-party provider, the plugin cannot read that provider's balance and does not count its usage. If a DeepSeek official account is also signed in, the plugin shows only that account's balance and `deepseek*` routed usage. A third-party package offering an OpenAI-compatible API is still outside DSH's official balance API.
 - Cycle accounting is inferred from balance snapshots and cannot validate orders or refunds; see the blind spots above.
 - English and Simplified Chinese UI strings are complete. Six further languages have partial translations with English fallback.
 

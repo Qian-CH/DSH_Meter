@@ -18,22 +18,26 @@ window.__ModuleLoader__.load({
 
     const DICTS = {
       en: {
-        accountBalance: 'Account balance', todaySpend: "Today's spend", todayToken: 'Today Token', input: 'Input', output: 'Output',
+        accountBalance: 'Account balance', todaySpend: "Est. spend today", todayToken: 'Today Token', input: 'Input', output: 'Output',
         justUpdated: 'Just updated', minutesAgo: 'Updated {n} min ago', hoursAgo: 'Updated {n} hr ago', notSynced: 'Not synced yet',
         stalePrefix: 'Sync failed · ', refresh: 'Refresh', details: 'Usage details',
         topUp: 'Top up', topUpAccessible: 'Go to DeepSeek official top-up', limit: 'Cycle limit', remaining: '{p}% left', remainingUnknown: '— left',
         provisional: 'Temporary limit — available to calibrate', confirming: 'Confirming top-up…', calibrate: 'Calibrate limit',
         calibrateTitle: 'Calibrate cycle limit', calibrateHint: 'Set current balance as 100%, or enter the actual total after top-up.',
         useCurrent: 'Use current {amount} as 100%', manualLabel: 'Actual total after top-up', manualPlaceholder: 'Positive amount', confirm: 'Confirm', cancel: 'Cancel', invalidLimit: 'Enter a valid amount greater than 0.',
+        setupTitle: 'Set your initial cycle limit', setupHint: 'DSH cannot read recharge history. Use the current balance as the starting limit, or enter the total after your last top-up.',
+        setupUseCurrent: 'Use current {amount} as initial limit', setupManualLabel: 'Initial limit after top-up', setupConfirm: 'Start tracking',
       },
       zh: {
-        accountBalance: '账户余额', todaySpend: '今日花费', todayToken: '今日 Token', input: '输入', output: '输出',
+        accountBalance: '账户余额', todaySpend: '今日预估花费', todayToken: '今日 Token', input: '输入', output: '输出',
         justUpdated: '刚刚更新', minutesAgo: '{n} 分钟前更新', hoursAgo: '{n} 小时前更新', notSynced: '尚未同步',
         stalePrefix: '同步失败 · ', refresh: '刷新', details: '用量详情',
         topUp: '去充值', topUpAccessible: '前往 DeepSeek 官方充值', limit: '本期上限', remaining: '剩余 {p}%', remainingUnknown: '剩余 —',
         provisional: '临时上限，可校准', confirming: '正在确认入账…', calibrate: '校准上限',
         calibrateTitle: '校准本期上限', calibrateHint: '可将当前余额设为100%，或填写实际充值后的总余额。',
         useCurrent: '将当前余额 {amount} 设为上限', manualLabel: '充值后的总余额', manualPlaceholder: '输入正数金额', confirm: '确认', cancel: '取消', invalidLimit: '请输入大于0的有效金额。',
+        setupTitle: '设置期初额度', setupHint: 'DSH 无法读取充值记录。你可以用当前余额作为初始额度，或填写最近一次充值后的总余额。',
+        setupUseCurrent: '用当前余额 {amount} 作为初始额度', setupManualLabel: '充值后的初始总额', setupConfirm: '开始统计',
       },
       ja: {
         accountBalance: 'アカウント残高', todaySpend: '本日の利用額', todayToken: '本日の Token', input: '入力', output: '出力',
@@ -247,14 +251,17 @@ window.__ModuleLoader__.load({
         const raw = storage.getItem(CYCLE_STORAGE_PREFIX + encodeURIComponent(accountId) + ':' + currency);
         if (!raw) return null;
         const value = JSON.parse(raw);
-        const limit = parseDecimal(value.limit);
+        const limit = typeof value.limit === 'string' ? parseDecimal(value.limit) : null;
         const recharge = parseDecimal(value.lastRecharge);
-        if (limit === null || limit.digits === '' || limit.negative || recharge === null || recharge.negative) return null;
+        const validLimit = value.limit === null || (typeof value.limit === 'string' && limit !== null && limit.digits !== '' && !limit.negative);
+        if (!validLimit || recharge === null || recharge.negative) return null;
         if (value.accountId !== accountId || value.currency !== currency) return null;
         return {
           accountId, currency, limit: value.limit, lastRecharge: value.lastRecharge,
           updatedAt: Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
-          source: ['initial', 'auto', 'manual'].includes(value.source) ? value.source : 'initial',
+          source: ['pending', 'initial', 'auto', 'manual'].includes(value.source)
+            ? value.source
+            : (value.limit === null ? 'pending' : 'initial'),
         };
       } catch (_error) { return null; }
     }
@@ -694,7 +701,586 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function UsageBar({ t, useBalance, useUsage, wake, refreshNow, calibrateLimit, followTopUp, wide = true }) {
+    // Map the exact DSH provider ID, never an individual model name or API URL.
+    const PROVIDERS = new Map([
+      ['deepseek-account', 'ds'], ['deepseek-official', 'ds'],
+      ['opencode-go','go'], ['opencode_go','go'], ['deepseek','ds'],
+      ['qoder', 'intl'], ['qodercn', 'cn'], ['qoder-cn', 'cn'],
+    ]);
+    function createModes(onSwitch) {
+      let state = { mode: 'ds', proposal: null, detected: null };
+      const listeners = new Set();
+      const publish = next => { state = next; for (const fn of [...listeners]) fn(); };
+      let previous = null;
+      const prefix = 'dsh.meter.provider.v1:';
+      function mapped(id) {
+        if (PROVIDERS.has(id)) return PROVIDERS.get(id);
+        try {
+          const value = globalThis.localStorage.getItem(prefix + encodeURIComponent(id));
+          if (['intl','cn','go'].includes(value)) return value;
+        } catch {}
+      }
+      return {
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+        getSnapshot: () => state,
+        detect(session, provider) {
+          const target = provider ? mapped(provider) : undefined;
+          const key = JSON.stringify([session, provider]);
+          if (key === previous) return;
+          previous = key;
+          const detected = provider ? { target, provider, key } : null;
+          publish({ ...state, detected, proposal: target && target !== state.mode ? detected : null });
+        },
+        suspend() {
+          if (state.proposal?.provider) {
+            previous = null;
+            publish({ ...state, proposal: null, detected: null });
+          }
+        },
+        forget() {
+          const d = state.detected;
+          if (!d || PROVIDERS.has(d.provider)) return;
+          try { globalThis.localStorage.removeItem(prefix + encodeURIComponent(d.provider)); } catch {}
+          publish({ ...state, detected: { ...d, target: undefined }, proposal: null });
+        },
+        bind(target) {
+          const d = state.detected;
+          if (!d || PROVIDERS.has(d.provider) || !['intl','cn','go'].includes(target)) return;
+          publish({ ...state, proposal: { target, provider: d.provider, bind: true } });
+        },
+        ask(target) {
+          if (!['ds','cn','intl','go'].includes(target) || target === state.mode) return;
+          publish({ ...state, proposal: { target } });
+        },
+        answer(proposal, yes) {
+          if (!proposal || proposal !== state.proposal) return;
+          const mode = yes === true ? proposal.target : state.mode;
+          const changed = mode !== state.mode;
+          let detected = state.detected;
+          if (yes === true && proposal.bind && detected?.provider === proposal.provider) {
+            try { globalThis.localStorage.setItem(prefix + encodeURIComponent(proposal.provider),mode); } catch {}
+            detected = { ...detected, target: mode };
+          }
+          publish({ ...state, detected, mode, proposal: null });
+          if (changed) onSwitch(mode);
+        },
+      };
+    }
+
+    function watchSelection(scope, modes) {
+      let unsubscribe, timer, selected, owner;
+      function resolve() {
+        clearTimeout(timer);
+        const entries = Object.values(scope.sessions.list.getSnapshot().byId)
+          .filter(row => row.retainedBy?.mainView > 0);
+        const id = entries.length === 1 ? entries[0].id : undefined;
+        let store;
+        try { if (id) store = scope.modelDirectories.directoryFor(id).store; } catch {}
+        if (selected !== store || owner !== id) {
+          unsubscribe?.();
+          selected = store;
+          owner = id;
+          unsubscribe = store?.subscribe(resolve);
+        }
+        const row = store?.getSnapshot();
+        const provider = row?.status === 'ready' && row.routable && !row.pending ? row.current?.provider : undefined;
+        const old = modes.getSnapshot().detected;
+        if (old && old.key !== JSON.stringify([id, provider])) modes.suspend();
+        if (!provider && (!id || row?.status === 'ready')) modes.detect(null, null);
+        if (provider && typeof provider === 'string') timer = setTimeout(() => modes.detect(id, provider), 450);
+      }
+      const off = scope.sessions.list.subscribe(resolve);
+      resolve();
+      return () => { clearTimeout(timer); unsubscribe?.(); off(); modes.detect(null, null); };
+    }
+
+    // Lobe Icons, MIT. See NOTICE.md.
+    const DS_PATHS = [["M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z","#4D6BFE"]];
+    const Q_PATHS = [["M23.376 14.458v-4.056c0-2.304-1.003-4.154-2.748-5.075L11.612.574l-.046.086-.045.086c1.68.886 2.644 2.673 2.644 4.902v4.056a7.928 7.928 0 01-.014.454l-.005.061c-.005.081-.01.164-.018.245a4.897 4.897 0 01-.011.1l-.01.076c-.008.068-.015.135-.025.203l-.018.113-.01.058a9.99 9.99 0 01-.098.513l-.007.03a7.209 7.209 0 01-.074.294l-.024.086c-.027.099-.056.197-.087.296l-.027.085a9.592 9.592 0 01-.111.323l-.033.085-.018.046c-.032.082-.064.166-.098.248-.019.048-.04.096-.061.145l-.007.017a6 6 0 01-.084.187c-.024.056-.05.11-.077.165-.03.061-.058.122-.089.182a9.423 9.423 0 01-.176.332c-.03.056-.062.111-.094.167-.031.053-.062.108-.095.16-.033.055-.066.11-.101.164-.033.053-.065.104-.1.155-.034.055-.07.107-.111.169l-.099.144a15.193 15.193 0 01-.34.457c-.04.05-.08.102-.121.151l-.107.128-.007.008a6.987 6.987 0 01-.262.298l-.149.16-.116.12a9.562 9.562 0 01-.204.198l-.03.03-.072.069a9.05 9.05 0 01-.263.235l-.025.022-.029.026-.042.035a11.7 11.7 0 01-.22.18l-.07.055-.018.013a8.904 8.904 0 01-.194.146c-.029.02-.057.042-.086.063a7.7 7.7 0 01-.22.152l-.057.04a8.865 8.865 0 01-.293.185l-.062.037a10.424 10.424 0 01-.307.173l-.037.02-.196.103-.108.052-.012.006a6.196 6.196 0 01-.315.143c-.065.028-.13.054-.196.08l-.035.014-.086.034c-.07.026-.143.05-.215.075l-.039.014-.064.023a8.056 8.056 0 01-.323.097l-.63.173a7.285 7.285 0 01-.33.08l-.07.015c-.053.012-.104.023-.157.032l-.065.011-.085.015a2.332 2.332 0 01-.194.027l-.085.01a4.715 4.715 0 01-.16.018l-.034.003a4.861 4.861 0 01-.246.016h-.033a2.714 2.714 0 01-.155.005h-.106a3.384 3.384 0 01-.225-.007H4.86l-.15-.012-.066-.006a5.586 5.586 0 01-.187-.02l-.04-.005a5.14 5.14 0 01-.219-.035l-.054-.01a6.943 6.943 0 01-.347-.082l-.03-.008-.038-.01a5.034 5.034 0 01-.269-.086l-.063-.023a4.216 4.216 0 01-.188-.073l-.071-.031-.016-.007a4.959 4.959 0 01-.16-.074l-.026-.013a.164.164 0 00-.014-.007l-.671-.351.486.486h.016l8.995 4.742.093.048.03.014.02.01c.056.026.111.052.169.076l.016.008.073.032.195.076.022.008a.718.718 0 01.03.012l.014.004a4.693 4.693 0 00.323.1l.027.007c.073.02.147.038.22.055l.018.004.027.006.066.013.088.016c.075.014.15.026.226.038l.042.004c.064.009.128.016.193.022l.126.012.06.003.05.002.098.005c.046.002.094.002.14.003h.12c.05 0 .1-.002.161-.005h.033l.07-.004a6.17 6.17 0 00.184-.014l.033-.003a.753.753 0 00.058-.005l.108-.012.081-.01.08-.01.129-.021.082-.014.071-.012c.054-.01.107-.021.16-.033l.066-.013.059-.013c.096-.022.192-.046.287-.073l.63-.172a7.354 7.354 0 00.397-.122l.04-.015c.075-.025.149-.051.222-.078.032-.011.062-.024.093-.037l.03-.012c.067-.027.135-.054.2-.082l.128-.056.195-.09.021-.01.102-.05c.068-.034.135-.069.202-.105l.037-.02.073-.038c.08-.044.16-.092.24-.139l.026-.015a8.086 8.086 0 00.322-.2l.065-.045 1.98.902a1.748 1.748 0 002.472-1.59v-7.33l.004.004z","#2ADB5C"],["M11.617.576a3.904 3.904 0 00-.093-.047c-.016-.009-.033-.016-.05-.024a5.854 5.854 0 00-.166-.077l-.09-.04a4.094 4.094 0 00-.194-.074c-.017-.006-.035-.015-.053-.02l-.013-.005a5.18 5.18 0 00-.277-.088l-.07-.019a4.034 4.034 0 00-.219-.053c-.015-.003-.03-.008-.044-.012L10.253.1l-.057-.011a5.177 5.177 0 00-.225-.036L9.928.047a5.972 5.972 0 00-.191-.022L9.669.02a1.33 1.33 0 00-.058-.005L9.515.009a4.058 4.058 0 00-.111-.005C9.354 0 9.304 0 9.254 0h-.109c-.052 0-.106.004-.16.004L8.884.01A5.32 5.32 0 008.7.022l-.083.006h-.008c-.05.005-.1.013-.15.019l-.12.014c-.056.008-.112.018-.169.028-.037.006-.074.011-.11.018a7.054 7.054 0 00-.572.133l-.63.172c-.111.031-.22.064-.33.1-.037.011-.072.025-.108.037a12.91 12.91 0 00-.345.126c-.067.027-.133.054-.2.083l-.128.055a11.916 11.916 0 00-.318.15 7.376 7.376 0 00-.311.163c-.082.045-.16.092-.24.14a9.424 9.424 0 00-.35.218l-.016.01-.06.04a9.242 9.242 0 00-.51.37 12.54 12.54 0 00-.315.254l-.043.034-.01.007-.045.041c-.09.078-.18.158-.268.24l-.106.101c-.07.067-.139.135-.207.204l-.056.054-.063.067-.153.164-.12.133-.148.17c-.024.03-.049.057-.073.086l-.043.053a5.96 5.96 0 00-.123.155l-.118.151c-.04.053-.08.106-.118.16l-.075.101-.038.056-.107.155-.11.164a9.91 9.91 0 00-.168.265c-.012.02-.023.043-.037.063a12.43 12.43 0 00-.192.335l-.09.168c-.019.034-.04.07-.057.105-.011.022-.02.043-.032.065l-.092.188-.08.167a19.15 19.15 0 00-.083.192c-.017.038-.035.076-.05.115-.008.016-.014.034-.021.051-.035.083-.067.167-.1.253l-.051.134c-.04.11-.077.22-.113.33l-.02.057c0 .002 0 .005-.002.007l-.008.026c-.032.1-.06.2-.09.301l-.023.089c-.027.1-.052.2-.075.301l-.007.03a7.63 7.63 0 00-.057.267l-.008.048c-.015.074-.026.148-.038.223L.082 8.4c-.011.078-.02.156-.029.234-.006.051-.013.103-.017.154a6.57 6.57 0 00-.02.26c-.003.044-.007.086-.009.13-.004.128-.007.257-.007.386v4.056c0 1.478.42 2.741 1.138 3.692A4.75 4.75 0 002.73 18.67l9.015 4.753c-1.656-.874-2.728-2.685-2.73-5.051v-4.056c0-.13.004-.26.01-.39.002-.043.006-.085.01-.128.005-.088.01-.174.019-.261l.017-.155c.01-.077.018-.155.029-.234l.026-.164c.013-.074.025-.15.039-.223.02-.105.04-.21.064-.313l.008-.031c.023-.1.048-.201.075-.301l.023-.088c.028-.1.058-.202.09-.302l.008-.025.021-.063c.036-.11.073-.22.113-.33l.052-.134c.031-.085.065-.169.1-.253.022-.056.047-.111.07-.166a13.856 13.856 0 01.164-.358c.03-.063.06-.126.092-.188l.088-.172a9.22 9.22 0 01.187-.338l.096-.164c.034-.057.069-.112.104-.168l.1-.159a10.49 10.49 0 01.567-.786l.123-.155.116-.139c.05-.057.098-.115.148-.171a14.092 14.092 0 01.272-.297 9.706 9.706 0 01.432-.425c.088-.083.177-.163.268-.241l.054-.048a10.08 10.08 0 01.553-.435l.092-.068c.075-.053.15-.105.226-.156.019-.013.038-.028.06-.04a9.18 9.18 0 01.362-.227c.08-.047.16-.094.241-.139l.11-.058a7.643 7.643 0 01.521-.256l.126-.056a7.509 7.509 0 01.546-.208l.107-.037c.11-.036.22-.069.33-.1l.63-.172c.095-.026.191-.05.287-.072l.097-.02c.062-.014.125-.029.187-.04l.114-.018c.055-.01.11-.02.166-.028.04-.006.08-.01.12-.014.053-.007.105-.014.157-.019l.083-.006c.061-.005.123-.01.184-.013.034-.003.067-.003.101-.004l.16-.006h.11a3.187 3.187 0 01.261.008l.153.01.067.007c.064.006.128.013.192.022l.043.005a5.232 5.232 0 01.281.047l.141.03c.073.016.146.035.218.053l.07.019c.094.026.187.055.278.087l.067.025a4.326 4.326 0 01.449.19l.143.072L11.617.576z","currentColor"]];
+    const MODE_CSS = `
+.dsm-wrap {
+  --ink:var(--dsw-alias-label-primary,CanvasText);
+  --muted:var(--dsw-alias-label-secondary,color-mix(in srgb,var(--ink) 74%,Canvas));
+  --line:var(--dsw-alias-border-l1,color-mix(in srgb,var(--ink) 15%,transparent));
+  --paper:var(--dsw-alias-bg-layer-1,Canvas);
+  --hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--ink) 7%,transparent));
+  --blue:color-mix(in srgb,#446cff 78%,var(--ink));
+  --accent:var(--blue);
+  --warn:color-mix(in srgb,#da8000 65%,var(--ink));
+  --red:color-mix(in srgb,#e34349 76%,var(--ink));
+  --green:color-mix(in srgb,#0dba7c 70%,var(--ink));
+  display:flex;align-items:center;box-sizing:border-box;width:100%;min-width:0;
+  color:var(--ink);padding:2px 10px;gap:2px;position:relative;
+  font-family:inherit;font-size:13px;line-height:20px;font-weight:400;
+  font-variant-numeric:tabular-nums;letter-spacing:normal;
+}
+.dsm-wrap[data-mode=q] {--accent:var(--green)}
+.dsm-wrap[data-rail=true]{width:36px;padding:0;justify-content:center}
+.dsm-wrap *, .dsm-wrap *::before,.dsm-wrap *::after{box-sizing:border-box}
+.dsm-wrap :is(button,input,dialog){font:inherit;font-variant-numeric:tabular-nums}
+.dsm-wrap button{cursor:pointer}
+.dsm-wrap button:disabled{cursor:default}
+.dsm-wrap :is(button,a,input):focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:7px}
+.dsm-wrap .dsh-ub-root{
+  --ub-track:color-mix(in srgb,var(--ink) 21%,transparent);
+  --ub-good:var(--green);--ub-danger:var(--red);--ub-warn:var(--warn);--ub-accent:var(--blue);
+  --ub-accent-soft:color-mix(in srgb,var(--blue) 40%,var(--paper));
+  height:34px;flex:1;position:static;min-width:0;container-type:inline-size;
+}
+.dsm-wrap .dsh-ub-root::after{display:none}
+.dsm-wrap .dsh-ub-trigger,.dsm-wrap .dsm-icon,.dsm-wrap .dsm-action,.dsm-wrap .dsm-choice {
+  display:flex;align-items:center;gap:7px;padding:0 6px;height:34px;margin:0;background:transparent;
+  color:var(--ink);border:none;border-radius:8px;font-size:13px;line-height:20px;font-weight:500;
+}
+.dsm-wrap .dsm-icon{flex:none;justify-content:center;width:34px;padding:0}
+.dsm-wrap .dsm-brand{display:block;flex:none;color:var(--ink)}
+.dsm-wrap .dsm-action{height:30px;padding:0 9px;color:var(--muted);white-space:nowrap}
+.dsm-wrap .dsm-icon:hover,.dsm-wrap .dsm-choice:hover,.dsm-wrap .dsm-action:hover,.dsm-wrap .dsh-ub-trigger:hover,
+.dsm-wrap [data-open=true]>.dsh-ub-trigger{background:var(--hover)}
+.dsm-wrap .dsh-ub-amount,.dsm-wrap .dsh-ub-token,.dsm-cut{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;margin:0}
+.dsm-wrap .dsh-ub-amount{flex-shrink:0;max-width:51%}
+.dsm-wrap .dsh-ub-ring{margin-left:auto}
+.dsm-wrap .dsh-ub-chevron{transition:transform .15s}
+.dsm-wrap [data-open=true] .dsh-ub-chevron{transform:rotate(180deg)}
+.dsm-wrap .dsm-weak{color:var(--muted);font-weight:400}
+.dsm-wrap .dsm-warn,.dsm-wrap [data-stale=true] :is(.dsh-ub-token,.dsh-ub-amount),.dsm-wrap .dsh-ub-sync[data-stale=true]{color:var(--warn)}
+.dsm-wrap .dsm-fail{color:var(--red)}
+.dsm-wrap .dsh-ub-root[data-rail=true] .dsh-ub-trigger{height:36px;width:36px;justify-content:center;padding:0}
+.dsm-wrap .dsh-ub-root[data-rail=true]{width:36px;height:36px}
+@container (max-width:162px){.dsm-wrap .dsh-ub-trigger{gap:4px;padding:0 3px}.dsm-wrap .dsh-ub-chevron{display:none}}
+@container (max-width:131px){.dsm-wrap .dsh-ub-trigger :is(.dsh-ub-ring,.dsh-ub-token,.dsm-pct){display:none}.dsm-wrap .dsh-ub-amount{max-width:80%}}
+.dsm-wrap .dsh-ub-root .dsh-ub-panel,.dsm-wrap .dsm-dialog {
+  position:fixed;inset:auto;box-sizing:border-box;width:min(310px,calc(100vw - 20px));margin:0;
+  max-height:calc(100dvh - 20px);overflow:auto;overscroll-behavior:contain;
+  background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:15px;
+  padding:14px 16px 12px;box-shadow:0 12px 38px #0002,0 2px 6px #0001;
+  font-family:inherit;font-size:13px;line-height:20px;white-space:normal;text-align:left;overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;animation:none;
+}
+.dsm-wrap .dsm-dialog{inset:0;margin:auto;width:min(348px,calc(100vw - 24px));padding:18px}
+.dsm-dialog::backdrop{background:#0c15294d}
+.dsm-wrap .dsm-head,.dsm-wrap .dsm-between,.dsm-wrap .dsm-actions,.dsm-wrap .dsm-inline{display:flex;align-items:center;gap:8px}
+.dsm-wrap .dsm-head,.dsm-wrap .dsm-between{justify-content:space-between}
+.dsm-wrap .dsm-head{padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:12px;gap:4px}
+.dsm-wrap .dsm-title{font-size:14px;line-height:22px;font-weight:600}
+.dsm-wrap .dsm-actions{justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+.dsm-wrap .dsm-actions button{height:34px;padding:0 12px;border:1px solid var(--line);color:var(--ink)}
+.dsm-wrap .dsm-actions .dsm-primary{background:#3059d8;color:white;border-color:transparent}
+.dsm-wrap .dsm-primary:hover{background:#254bc2}
+.dsm-wrap .dsm-primary:focus-visible{outline-color:white;outline-offset:-4px}
+.dsm-dialog p{margin:10px 0 0;color:var(--muted)}
+.dsm-wrap .dsm-choice{width:100%;height:auto;min-height:42px;text-align:left;padding:9px;gap:10px;margin-top:3px}
+.dsm-choice:disabled{background:var(--hover);opacity:1}
+.dsm-wrap .dsm-rule{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.dsm-wrap .dsm-end{margin-left:auto}
+.dsm-wrap .dsm-sub{font-size:12px;line-height:18px;color:var(--muted)}
+.dsm-wrap .dsm-strong,.dsm-wrap .dsh-ub-value{color:var(--ink);font-weight:600;overflow-wrap:anywhere;white-space:normal}
+.dsm-wrap .dsm-meter{background:var(--hover);height:6px;border-radius:8px;overflow:hidden;margin:7px 0 5px}
+.dsm-meter>i{display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.dsm-wrap [data-level=warn] .dsm-meter>i{background:var(--warn)}
+.dsm-wrap [data-level=danger] .dsm-meter>i{background:var(--red)}
+.dsm-wrap .dsm-bucket+.dsm-bucket{margin-top:15px}
+.dsm-wrap .dsh-ub-row,.dsm-wrap .dsh-ub-legend,.dsm-wrap .dsh-ub-cal-title,.dsm-wrap .dsh-ub-cal-input,.dsm-wrap .dsh-ub-cal-submit{font-size:13px;line-height:20px;color:var(--ink)}
+.dsm-wrap .dsh-ub-subrow,.dsm-wrap .dsh-ub-sync,.dsm-wrap .dsh-ub-hint,.dsm-wrap .dsh-ub-cal-hint,.dsm-wrap .dsh-ub-cal-error,.dsm-wrap .dsh-ub-cal-preset,.dsm-wrap .dsh-ub-cal-cancel,.dsm-wrap .dsh-ub-calibrate-trigger{font-size:12px;line-height:18px}
+.dsm-wrap .dsh-ub-subrow,.dsm-wrap .dsh-ub-legend,.dsm-wrap .dsh-ub-label-group,.dsm-wrap .dsh-ub-foot{gap:4px 8px;flex-wrap:wrap}
+.dsm-wrap .dsh-ub-subrow>span,.dsm-wrap .dsh-ub-label,.dsm-wrap .dsh-ub-sync{white-space:normal;overflow-wrap:anywhere;min-width:0;flex-shrink:1}
+.dsm-wrap .dsh-ub-legend{justify-content:space-between;font-size:12px;color:var(--muted)}
+.dsm-wrap .dsh-ub-refresh{width:30px;height:30px;color:var(--muted)}
+.dsm-wrap .dsh-ub-divider{background:var(--line)}
+.dsm-wrap .dsh-ub-cal-submit{color:white;background:#3059d8}
+.dsm-wrap .dsh-ub-calibration.dsh-ub-onboarding{border-top:0;padding-top:0;margin-top:0}
+@media(prefers-reduced-motion:reduce){.dsm-wrap *{animation:none!important;transition:none!important}}
+
+
+.dsm-wrap .dsh-ub-panel:focus{outline:none}
+.dsm-wrap .dsh-ub-cal-input{min-height:32px;color:var(--ink);background:var(--paper);border:1px solid var(--line)}
+.dsm-wrap .dsh-ub-cal-form{flex-wrap:wrap}
+.dsm-wrap .dsh-ub-cal-submit{min-height:32px}
+.dsm-wrap .dsh-ub-cal-error{color:var(--red)}
+.dsm-wrap .dsh-ub-panel .dsh-ub-topup-link,.dsm-wrap .dsh-ub-cal-preset{color:var(--blue)}
+.dsm-wrap .dsh-ub-panel .dsh-ub-rem-good{color:var(--ink)}
+.dsm-wrap .dsm-bucket .dsm-between{flex-wrap:wrap}
+.dsm-wrap .dsh-ub-balance-block[data-level=warn] .dsm-meter>i{background:var(--warn)}
+.dsm-wrap .dsh-ub-balance-block[data-level=danger] .dsm-meter>i{background:var(--red)}
+.dsm-wrap .dsh-ub-balance-block[data-level=good] .dsm-meter>i{background:var(--green)}
+.dsm-wrap .dsm-low{font-weight:600;color:var(--ink)}
+.dsm-wrap .dsm-flag{display:inline-flex;align-items:center;gap:5px}
+.dsm-wrap .dsm-flag:before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--red)}
+.dsm-wrap .dsm-bucket[data-level=warn] .dsm-flag:before{background:var(--warn)}
+
+/* Go uses a single aligned table, keeping all three limits visible together. */
+.dsm-wrap .dsh-ub-root .dsm-go {
+  width:min(306px,calc(100vw - 20px)); padding:9px 14px 6px;
+  scrollbar-width:thin;overscroll-behavior:contain;scroll-padding:6px;
+}
+.dsm-wrap .dsm-go .dsm-head {margin-bottom:7px;padding-bottom:6px}
+.dsm-wrap .dsm-go .dsm-action {padding:0 4px}
+.dsm-go table {border:0;border-collapse:collapse;width:100%;font:inherit;color:inherit;table-layout:auto;text-align:left}
+.dsm-go :is(td,th){border:none;line-height:20px;vertical-align:middle;padding:4px 0;background:transparent;font-weight:400}
+.dsm-go thead th {font-size:12px;line-height:18px;padding:0 0 2px;color:var(--muted)}
+.dsm-go th:first-child {white-space:nowrap;width:1%;padding-right:10px}
+.dsm-go :is(td,th):last-child {text-align:right;white-space:nowrap;width:1%;padding-left:14px;font-size:12px;color:var(--muted)}
+.dsm-go .dsm-go-quota {display:grid;grid-template-columns:minmax(0,1fr) 43px;align-items:center;gap:5px;text-align:right}
+.dsm-go .dsm-go-quota .dsm-meter {margin:0;height:5px;background:color-mix(in srgb,var(--ink) 11%,transparent)}
+.dsm-go [data-level=warn] .dsm-go-left {color:var(--warn)}
+.dsm-go [data-level=danger] .dsm-go-left,.dsm-go .dsm-go-stop {color:var(--red)}
+.dsm-go .dsm-go-stop {font-size:12px;text-align:right;display:block;font-weight:600}
+.dsm-go .dsm-go-left {white-space:nowrap;font-weight:600}
+.dsm-go .dsm-go-day {border-block:1px solid var(--line);margin:7px 0 2px}
+.dsm-go .dsm-go-day summary {display:flex;align-items:center;gap:6px;list-style:none;min-height:36px;padding:6px 0;cursor:pointer;user-select:none}
+.dsm-go .dsm-go-day summary::-webkit-details-marker {display:none}
+.dsm-go .dsm-go-day summary:focus-visible {outline:2px solid var(--blue);outline-offset:0;border-radius:5px}
+.dsm-go .dsm-go-day summary:hover {color:var(--blue)}
+.dsm-go .dsm-go-day summary .dsh-ub-chevron {margin-left:1px;transform:rotate(180deg)}
+.dsm-go .dsm-go-day[open] summary .dsh-ub-chevron {transform:none}
+.dsm-go .dsm-go-extra {display:grid;gap:4px;padding:0 0 9px}
+.dsm-go .dsm-go-extra .dsm-between {flex-wrap:wrap}
+.dsm-go .dsm-go-extra strong {font-weight:500;color:var(--ink)}
+.dsm-go .dsh-ub-foot {min-height:28px}
+.dsm-go .dsm-go-value {margin-left:auto;text-align:right;min-width:0;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:255px){
+  .dsm-wrap .dsh-ub-root .dsm-go{padding-inline:10px}
+  .dsm-go :is(td,th):last-child {padding-left:6px;white-space:normal;min-width:83px}
+  .dsm-go th:first-child {padding-right:4px;white-space:normal;min-width:38px}
+  .dsm-go .dsm-go-quota {display:block;text-align:left}
+  .dsm-go .dsm-go-quota .dsm-meter {display:none}
+  .dsm-go .dsm-go-stop {text-align:left}
+}
+@media(max-height:380px){
+  .dsm-wrap .dsh-ub-root .dsm-go {padding-block:4px}
+  .dsm-go :is(td,th){padding-block:2px}
+  .dsm-wrap .dsm-go .dsm-head {margin-bottom:4px;padding-bottom:3px}
+  .dsm-go .dsm-go-day {margin:4px 0 0}
+  .dsm-go .dsm-go-day summary {min-height:30px;padding:4px 0}
+}
+
+
+@media(min-width:256px) and (max-width:310px){
+  .dsm-wrap .dsh-ub-root .dsm-go{padding-inline:11px}
+  .dsm-go th:first-child{padding-right:7px}
+  .dsm-go :is(td,th):last-child{padding-left:9px}
+  .dsm-go .dsm-go-quota{grid-template-columns:minmax(0,1fr) 38px}
+}
+.dsm-wrap .dsm-go .dsm-go-day summary .dsh-ub-chevron{display:block}
+@media(max-width:255px){
+ .dsm-go th:first-child{white-space:nowrap;min-width:43px}
+ .dsm-go :is(td,th):last-child{min-width:72px}
+}
+
+
+.dsm-wrap .dsm-unified table th[colspan]{width:auto;white-space:normal}
+.dsm-wrap .dsm-unified table td.dsm-money{color:var(--ink);font-weight:600;font-size:13px;width:30%;min-width:78px;white-space:normal;max-width:112px;overflow-wrap:anywhere}
+.dsm-wrap .dsm-unified .dsm-go-quota{grid-template-columns:minmax(0,1fr) minmax(36px,auto)}
+.dsm-wrap .dsm-unified .dsm-go-left{grid-column:2}
+.dsm-wrap .dsm-unified .dsh-ub-foot{gap:3px}
+.dsm-wrap .dsm-unified .dsh-ub-calibration{font-size:12px}
+@media(max-width:310px){.dsm-wrap .dsm-unified table td.dsm-money{max-width:86px;padding-left:5px}.dsm-wrap .dsm-unified table th:first-child{white-space:normal;min-width:55px}}
+`;
+    function Brand({ mode, size = 20 }) {
+      if (mode==='go') return h('svg',{width:size,height:size,viewBox:'0 0 24 24',className:'dsm-brand','aria-hidden':true},h('path',{d:'M16 6H8v12h8V6zm4 16H4V2h16v20z',fill:'currentColor',fillRule:'evenodd'}));
+      const paths = mode === 'ds' ? DS_PATHS : Q_PATHS;
+      return h('svg', { width:size,height:size,viewBox:'0 0 24 24',className:'dsm-brand','aria-hidden':true,focusable:false },
+        paths.map(([d,fill],key)=>h('path',{d,fill,key})));
+    }
+    function Glyph({ type }) {
+      const d = { switch:'M2 5h12l-3-3M14 11H2l3 3', close:'M3 3l10 10M13 3L3 13', tick:'M2 8l4 4 8-8', right:'M6 3l5 5-5 5' }[type];
+      return h('svg',{width:15,height:15,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d}));
+    }
+    function usePanel(open, root, trigger, close) {
+      const latest = React.useRef(close);
+      latest.current = close;
+      React.useLayoutEffect(()=>{
+        if (!open) return;
+        const el = root.current?.querySelector('.dsh-ub-panel');
+        const button = trigger.current;
+        if (!el || !button) return;
+        if (el.showPopover) el.showPopover();
+        const place = () => {
+          const rect = button.closest('.dsm-wrap').getBoundingClientRect();
+          const view = window.visualViewport;
+          const x = view?.offsetLeft || 0, y = view?.offsetTop || 0;
+          const w = view?.width || innerWidth, height = view?.height || innerHeight;
+          const edge = 10, gap = 8;
+          const above = rect.top-y-edge-gap, below = y+height-rect.bottom-edge-gap;
+          const room = Math.max(above,below);
+          // Only cap height when space is constrained. Native scrolling keeps all controls reachable.
+          const cap = Math.max(1,Math.floor(Math.min(height-2*edge,room)));
+          el.style.maxWidth = Math.max(1,Math.floor(w-2*edge))+'px';
+          el.style.maxHeight = cap+'px';
+          const h = el.offsetHeight;
+          const top = above >= h || above >= below ? rect.top-gap-h : rect.bottom+gap;
+          el.style.top = Math.round(Math.max(y+edge,Math.min(top,y+height-edge-h)))+'px';
+          el.style.left = Math.round(Math.max(x+edge,Math.min(rect.left+8,x+w-edge-el.offsetWidth)))+'px';
+        };
+        place();
+        const resize = new ResizeObserver(place);
+        resize.observe(el);resize.observe(button);
+        const escape = e => {
+          if (e.key==='Escape' && !document.querySelector('dialog:modal')) {
+            e.preventDefault();latest.current();button.focus();
+          }
+        };
+        const outside = e => { if (!root.current?.contains(e.target)) latest.current(); };
+        const reposition = event => { if (!el.contains(event.target instanceof Node ? event.target : null)) place(); };
+        window.addEventListener('resize',place);
+        window.addEventListener('scroll',reposition,true);
+        window.visualViewport?.addEventListener('resize',place);
+        window.visualViewport?.addEventListener('scroll',place);
+        document.addEventListener('keydown',escape);
+        document.addEventListener('pointerdown',outside,true);
+        document.addEventListener('focusin',outside,true);
+        if (button === document.activeElement) el.focus({preventScroll:true});
+        return ()=>{
+          resize.disconnect();window.removeEventListener('resize',place);
+          window.removeEventListener('scroll',reposition,true);
+          window.visualViewport?.removeEventListener('resize',place);
+          window.visualViewport?.removeEventListener('scroll',place);
+          document.removeEventListener('keydown',escape);
+          document.removeEventListener('pointerdown',outside,true);
+          document.removeEventListener('focusin',outside,true);
+          if (el.matches(':popover-open')) el.hidePopover();
+        };
+      },[open]);
+    }
+    const nameOf=(key,zh)=>key==='go'?'OpenCode Go':key==='ds'?'DeepSeek':key==='cn'?(zh?'Qoder 中国版':'Qoder China'):(zh?'Qoder 国际版':'Qoder Global');
+    function Head({mode,zh,menu}) {
+      return h('div',{className:'dsm-head'},
+        h('span',{className:'dsm-inline dsm-title'},h(Brand,{mode}),nameOf(mode,zh)),
+        h('button',{className:'dsm-action',type:'button',onClick:menu},h(Glyph,{type:'switch'}),zh?'切换':'Switch'));
+    }
+    function Bar({ratio,label}) {
+      if (!Number.isFinite(ratio)) return null;
+      const pct = Math.min(100,Math.max(0,100*ratio));
+      return h('div',{className:'dsm-meter',role:'meter','aria-label':label,'aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':+pct.toFixed(2)},
+        h('i',{style:{width:pct+'%'}}));
+    }
+    function Modal({title,dismiss,children}) {
+      const ref=React.useRef(null);
+      React.useLayoutEffect(()=>{
+        const el=ref.current;
+        el.showModal();
+        return ()=>el.close();
+      },[]);
+      return h('dialog',{ref,className:'dsm-dialog','aria-label':title,onCancel:e=>{e.preventDefault();dismiss();}},
+        h('div',{className:'dsm-between'},h('span',{className:'dsm-title'},title),
+          h('button',{type:'button',className:'dsm-icon','aria-label':/[^\x00-\x7F]/.test(title)?'关闭':'Close',onClick:dismiss},h(Glyph,{type:'close'}))), children);
+    }
+    function Quota({ region, zh, wide, menu, t }) {
+      const [value,setValue]=React.useState(null);
+      const [open,setOpen]=React.useState(false);
+      const [busy,setBusy]=React.useState(true);
+      const [tick,retry]=React.useState(0);
+      const root=React.useRef(null),trigger=React.useRef(null);
+      usePanel(open,root,trigger,()=>setOpen(false));
+      React.useEffect(()=>{
+        let closed=false,controller;
+        const run=async()=>{
+          if(closed||controller||document.visibilityState==='hidden')return;
+          controller=new AbortController();
+          setBusy(true);
+          const timer=setTimeout(()=>controller.abort(),18000);
+          try{
+            const res=await fetch('/api/dsh-meter/qoder',{cache:'no-store',credentials:'same-origin',signal:controller.signal,headers:{'x-dsh-meter-region':region}});
+            const data=await res.json();
+            if(!closed)setValue({...data,at:Date.now()});
+          }catch{if(!closed)setValue({error:'unavailable'});}
+          finally{clearTimeout(timer);controller=undefined;if(!closed)setBusy(false);}
+        };
+        void run();
+        const interval=setInterval(run,120000);
+        document.addEventListener('visibilitychange',run);
+        return ()=>{closed=true;controller?.abort();clearInterval(interval);document.removeEventListener('visibilitychange',run);};
+      },[region,tick]);
+      const fmt = x => x > 0 && x < .01 ? '<0.01' : x.toLocaleString(zh?'zh-CN':'en-US',{maximumFractionDigits:2});
+      const percent = x => x>0 && x<.01 ? '<1%' : x<1 && x>.99 ? '>99%' : Math.round(x*100)+'%';
+      const items=[[zh?'套餐':'Plan',value?.plan],[zh?'加购包':'Add-on',value?.extra],[zh?'组织共享':'Organization',value?.org]].filter(([,b])=>b);
+      const [name,bucket]=items[0]||[];
+      const ratio=bucket?.total?bucket.remaining/bucket.total:null;
+      const error=!items.length && value;
+      const note=!value?(zh?'查询中…':'Loading…'):value.error==='sdk'?(zh?'SDK 未就绪':'SDK unavailable'):
+        value.error==='timeout'?(zh?'查询超时':'Timed out'):(zh?'额度暂不可用':'Unavailable');
+      const label=nameOf(region,zh)+' · '+(bucket?name+' '+(zh?'剩余 ':'left ')+fmt(bucket.remaining)+' Credits':note);
+      const level=x=>x===null?'neutral':x<=.1?'danger':x<=.25?'warn':'good';
+      return h('div',{className:'dsh-ub-root',ref:root,'data-rail':!wide,'data-open':open},
+        h('button',{ref:trigger,type:'button',className:'dsh-ub-trigger',title:label,'aria-label':label,'aria-haspopup':'dialog','aria-expanded':open,onClick:()=>setOpen(!open)},
+          !wide?h(Brand,{mode:region,size:22}):bucket?h(React.Fragment,null,
+            h(BalanceRing,{ratio,tone:level(ratio),zero:ratio===0}),
+            h('span',{className:'dsm-cut'},fmt(bucket.remaining)+' Cr'),
+            ratio!==null&&h('span',{className:'dsm-pct dsm-sub dsm-end'},percent(ratio))):
+            h('span',{className:'dsm-cut '+(error?'dsm-warn':'dsm-weak')},note),
+          wide&&h(ChevronUp)),
+        open&&h('div',{className:'dsh-ub-panel dsm-go dsm-unified',role:'dialog',popover:'manual',tabIndex:-1,'aria-label':label},
+          h(Head,{mode:region,zh,menu:()=>{setOpen(false);menu();}}),
+          !bucket&&h('div',{role:'status'},
+            h('div',{className:'dsm-strong'},note),
+            error&&h('div',{className:'dsm-weak',style:{marginTop:5}},value.error==='sdk'?
+              (zh?'请安装对应地区的 SDK，然后重启 DSH。':'Install the regional SDK and restart DSH.'):
+              (zh?'请检查对应地区的 CLI 登录状态和网络，然后重试。':'Check the regional CLI sign-in and network, then retry.'))),
+          bucket&&h('table',{'aria-label':'Qoder Credits'},
+            h('thead',null,h('tr',null,h('th',null,zh?'类型':'Type'),h('th',null,zh?'剩余比例':'Remaining'),h('th',null,zh?'剩余 Cr':'Credits left'))),
+            h('tbody',null,items.map(([key,b])=>{
+              const r=b.total?b.remaining/b.total:null;
+              return h('tr',{key,'data-level':level(r)},h('th',{scope:'row'},key),
+                h('td',null,h('div',{className:'dsm-go-quota'},h(Bar,{ratio:r,label:key}),h('span',{className:'dsm-go-left'},r===null?'—':percent(r)))),
+                h('td',{className:'dsm-money'},fmt(b.remaining)));
+            }))),
+          bucket?h('details',{className:'dsm-go-day'},
+            h('summary',null,h('span',null,zh?'额度明细':'Credit details'),h('span',{className:'dsm-go-value dsm-sub'},zh?'已用 / 总额':'Used / Total'),h(ChevronUp)),
+            h('div',{className:'dsm-go-extra dsm-sub'},items.map(([key,b])=>h('div',{key,className:'dsm-between'},h('span',null,key),h('strong',null,b.total===null?'—':(b.remaining>b.total?'—':fmt(b.total-b.remaining))+' / '+fmt(b.total)))))):
+            h('div',{className:'dsh-ub-divider'}),
+
+
+
+
+
+
+
+          h('div',{className:'dsh-ub-foot'},
+            h('span',{className:'dsm-sub',role:'status'},busy?(zh?'正在更新…':'Updating…'):error?t('notSynced'):
+              (zh?'更新于 ':'Updated ')+new Date(value.at).toLocaleTimeString(zh?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit'})),
+            h('button',{type:'button',className:'dsh-ub-refresh','aria-label':t('refresh'),title:t('refresh'),'data-busy':busy,disabled:busy,onClick:()=>retry(n=>n+1)},h(RefreshGlyph)))));
+    }
+    // Subscription data and local message statistics succeed or fail independently.
+    function GoMeter({ zh, wide, menu, t, custom }) {
+      const [account,setAccount]=React.useState(null);
+      const [daily,setDaily]=React.useState(null);
+      const [busy,setBusy]=React.useState(false);
+      const [open,setOpen]=React.useState(false);
+      const root=React.useRef(null),trigger=React.useRef(null),reload=React.useRef(null);
+      usePanel(open,root,trigger,()=>setOpen(false));
+      React.useEffect(()=>{
+        let disposed=false, last=0;
+        const active=new Map();
+        setDaily(null);
+        const read=async kind=>{
+          if (disposed || active.has(kind) || document.visibilityState==='hidden') return;
+          const remote=kind==='quota';
+          const controller=new AbortController();
+          active.set(kind,controller);
+          if (remote) { last=Date.now();setBusy(true); }
+          const timer=setTimeout(()=>controller.abort(),13000);
+          try {
+            const headers={'x-dsh-meter-go':kind};
+            if (!remote && custom) headers['x-dsh-meter-provider']=encodeURIComponent(custom);
+            const response=await fetch(remote?'/api/dsh-meter/opencode-go':USAGE_PATH,
+              {cache:'no-store',credentials:'same-origin',headers,signal:controller.signal});
+            if (!response.ok) throw Error();
+            const data=await response.json();
+            if (disposed) return;
+            if (remote) setAccount(data);
+            else setDaily(data.ok && Number.isFinite(data.tokens)?data:{error:true});
+          } catch {
+            if (!disposed) (remote?setAccount:setDaily)({error:'unavailable'});
+          } finally {
+            clearTimeout(timer);active.delete(kind);
+            if (!disposed && remote) setBusy(false);
+          }
+        };
+        const refresh=()=>{ void read('quota');void read('local'); };
+        const wake=()=>{ if(Date.now()-last>=60000) void read('quota');void read('local'); };
+        reload.current=refresh;
+        refresh();
+        const timer=setInterval(wake,30000);
+        document.addEventListener('visibilitychange',wake);
+        return ()=>{
+          disposed=true;clearInterval(timer);reload.current=null;
+          document.removeEventListener('visibilitychange',wake);
+          for(const item of active.values())item.abort();
+        };
+      },[custom]);
+      const keys=['rolling','weekly','monthly'];
+      const names=zh?['5 小时','每周','每月']:['5 hours','Weekly','Monthly'];
+      const rows=keys.map((key,i)=>({key,name:names[i],data:account?.meters?.[key]}));
+      const known=rows.filter(row=>row.data);
+      const tight=known.slice().sort((a,b)=>a.data.left-b.data.left || Number(b.data.limited)-Number(a.data.limited))[0];
+      const short=tight?tight.name+(zh&&!tight.data.limited?'余 ':' ')+(tight.data.limited?(zh?'已达限额':'at limit'):tight.data.left+'%'):'';
+      const tokenText=daily?.ok?compactTokens(daily.tokens):'—';
+      const message={
+        'no-key':zh?'未配置 Go 密钥':'Go key not configured',
+        'invalid-key':zh?'Go 密钥无效':'Invalid Go key',
+        'not-covered':zh?'该密钥无 Go 订阅权限':'Key not covered by Go',
+        'slow-down':zh?'请求过于频繁，稍后重试':'Too many requests. Retry later.',
+        timeout:zh?'额度查询超时':'Request timed out',
+      }[account?.error] || (account?(zh?'订阅额度暂不可用':'Quota unavailable'):(zh?'正在查询…':'Loading…'));
+      const title='OpenCode Go · '+(tight?(zh?'':'Left ')+short:message)+' · '+tokenText+' Tokens';
+      const tone=left=>left<=10?'danger':left<=25?'warn':'good';
+      const resetText=at=>new Date(at).toLocaleString(zh?'zh-CN':'en-GB',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+      return h('div',{className:'dsh-ub-root',ref:root,'data-rail':!wide,'data-open':open},
+        h('button',{ref:trigger,type:'button',className:'dsh-ub-trigger',title,'aria-label':title,'aria-haspopup':'dialog','aria-expanded':open,onClick:()=>setOpen(!open)},
+          !wide?h(Brand,{mode:'go',size:22}):tight?h(React.Fragment,null,
+            h(BalanceRing,{ratio:tight.data.left/100,tone:tone(tight.data.left),zero:tight.data.left===0}),
+            h('span',{className:'dsm-cut'},short),
+            h('span',{className:'dsm-pct dsm-sub dsm-end'},tokenText)):
+            h('span',{className:'dsm-cut'},daily?.ok?tokenText+' Tokens':message),
+          wide&&h(ChevronUp)),
+        open&&h('div',{className:'dsh-ub-panel dsm-go',role:'dialog',popover:'manual',tabIndex:-1,'aria-label':title},
+          h(Head,{mode:'go',zh,menu:()=>{setOpen(false);menu();}}),
+          known.length ? h('table',{'aria-label':zh?'OpenCode Go 共享额度':'Shared OpenCode Go limits'},
+            h('thead',null,h('tr',null,
+              h('th',{scope:'col'},zh?'周期':'Period'),
+              h('th',{scope:'col'},zh?'剩余额度':'Remaining'),
+              h('th',{scope:'col'},zh?'重置（本地）':'Reset (local)'))),
+            h('tbody',null,rows.map(({key,name,data})=>h('tr',{key,'data-level':data?tone(data.left):'neutral'},
+              h('th',{scope:'row'},name),
+              h('td',null,!data?'—':data.limited?h('span',{className:'dsm-go-stop'},zh?'已达限额':'At limit'):
+                h('div',{className:'dsm-go-quota'},
+                  h(Bar,{ratio:data.left/100,label:name}),
+                  h('span',{className:'dsm-go-left'},data.left+'%'))),
+              h('td',null,data?h('time',{dateTime:new Date(data.reset).toISOString(),title:new Date(data.reset).toLocaleString()},resetText(data.reset)):'—')
+            )))):
+            h('div',{role:'status'},h('div',{className:'dsm-strong'},message),
+              account?.error&&h('div',{className:'dsm-sub',style:{marginTop:4}},account.error==='no-key'?
+                (zh?'在 DSH 启动环境中设置 OPENCODE_GO_API_KEY 后重启，即可查看订阅额度。':'Set OPENCODE_GO_API_KEY and restart DSH for quota data.'):
+                (zh?'请核对 Go 工作区、密钥和网络。':'Check the Go workspace, key and network.'))),
+          h('details',{className:'dsm-go-day'},
+            h('summary',null,h('span',null,zh?'本机今日 Token':'Local tokens today'),
+              h('span',{className:'dsm-go-value'},daily?.ok?fullInteger(daily.tokens):'—'),h(ChevronUp)),
+            h('div',{className:'dsm-go-extra dsm-sub'},
+              h('div',{className:'dsm-between'},h('span',null,zh?'请求次数':'Requests'),h('strong',null,daily?.ok?fullInteger(daily.requests):(daily?.error?(zh?'读取失败':'Unavailable'):'…'))),
+              daily?.deepseekTokens>0&&h('div',{className:'dsm-between'},h('span',null,zh?'其中 DeepSeek Token':'Of which DeepSeek'),h('strong',null,fullInteger(daily.deepseekTokens))),
+              custom&&h('div',null,(zh?'含当前关联服务商 · ':'Includes linked provider · ')+custom),
+              h('span',null,zh?'按北京时间统计本机 DSH 用量':'DSH usage · Beijing time'))),
+          h('div',{className:'dsh-ub-foot'},h('span',{className:'dsm-sub',role:'status'},busy?(zh?'正在更新…':'Updating…'):
+            account?.synced?(zh?'订阅更新于 ':'Synced ')+new Date(account.synced).toLocaleTimeString(zh?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit'}):(zh?'订阅未同步':'Quota not synced')),
+            h('button',{type:'button',className:'dsh-ub-refresh','aria-label':t('refresh'),title:t('refresh'),'data-busy':busy,disabled:busy,onClick:()=>reload.current?.()},h(RefreshGlyph)))));
+    }
+
+
+    function Meter(props) {
+      const {modes,chinese:zh,wide=true}=props;
+      const {mode,proposal:p,detected}=React.useSyncExternalStore(modes.subscribe,modes.getSnapshot);
+      const [menu,setMenu]=React.useState(false);
+      const show=()=>setMenu(true);
+      const cancel=()=>{setMenu(false);modes.answer(p,false);};
+      const title=zh?'切换统计模式':'Switch meter';
+      const choice=(key,bind=false)=>{
+        const active=mode===key&&!bind;
+        return h('button',{key,type:'button',className:'dsm-choice',disabled:active,onClick:()=>bind?modes.bind(key):modes.ask(key)},
+          h(Brand,{mode:key}),nameOf(key,zh),
+          h('span',{className:'dsm-inline dsm-end dsm-sub'},active&&(zh?'当前':'Active'),h(Glyph,{type:active?'tick':'right'})));
+      };
+      return h('div',{className:'dsm-wrap','data-rail':!wide,'data-mode':mode==='go'?'go':mode==='ds'?'ds':'q'},
+        h('style',null,STYLE+MODE_CSS),
+        wide&&h('button',{type:'button',className:'dsm-icon',title:nameOf(mode,zh)+' · '+title,'aria-label':title+' · '+nameOf(mode,zh),'aria-haspopup':'dialog',onClick:show},h(Brand,{mode,size:22})),
+        mode==='ds'?h(UsageBar,{...props,menu:show,zh}):mode==='go'?h(GoMeter,{zh,wide,menu:show,t:props.t,custom:detected?.target==='go'&&!PROVIDERS.has(detected.provider)?detected.provider:null}):h(Quota,{key:mode,region:mode,zh,wide,menu:show,t:props.t}),
+        p?h(Modal,{key:'confirm',title:zh?'切换统计模式？':'Switch meter?',dismiss:cancel},
+          p.provider&&h('p',null,(zh?'当前服务商 · ':'Provider · ')+p.provider),
+          h('div',{className:'dsm-inline dsm-rule'},h(Brand,{mode:p.target,size:24}),h('span',{className:'dsm-title'},nameOf(p.target,zh))),
+          h('p',null,p.bind?(zh?'记住该服务商与此模式的关联，之后切换前仍会询问。':'Remember this mode for the provider. Switching still requires confirmation.'):
+            (zh?'只切换用量显示，模型和计费账户保持不变。':'Only the displayed usage changes. Your model and billing account stay the same.')),
+          p.target==='go' && h('p',{className:'dsm-sub'},zh?'若已配置 Go 密钥，将向 OpenCode 查询订阅用量。':'If configured, the Go key will be used to check subscription usage.'),
+          h('div',{className:'dsm-actions'},h('button',{type:'button',className:'dsm-action',onClick:cancel},zh?'取消':'Cancel'),
+            h('button',{type:'button',className:'dsm-action dsm-primary',onClick:()=>{setMenu(false);modes.answer(p,true);}},p.bind?(zh?'确认关联':'Link'):(zh?'确认切换':'Switch')))):
+        menu&&h(Modal,{key:'menu',title:zh?'统计模式':'Meter mode',dismiss:cancel},
+          choice('ds'),choice('go'),choice('intl'),choice('cn'),
+          detected&&h('div',{className:'dsm-rule dsm-sub'},(zh?'服务商 · ':'Provider · ')+detected.provider),
+          detected&&!PROVIDERS.has(detected.provider)&&(detected.target?
+            h('button',{type:'button',className:'dsm-action',onClick:()=>modes.forget()},zh?'解除关联':'Forget provider'):
+            h('div',null,h('p',null,zh?'将此服务商关联到统计模式':'Link provider to a meter'),choice('go',true),choice('intl',true),choice('cn',true)))));
+    }
+
+
+    function UsageBar({ menu, zh, t, useBalance, useUsage, wake, refreshNow, calibrateLimit, followTopUp, wide = true }) {
       const state = useBalance(value => value);
       const usage = useUsage(value => value);
       const [open, setOpen] = React.useState(false);
@@ -707,36 +1293,25 @@ window.__ModuleLoader__.load({
       const triggerRef = React.useRef(null);
       React.useEffect(() => { wake(); }, [wake]);
       React.useEffect(() => { setCalibrating(false); setCalibrationError(''); setDraft(''); }, [state.status === 'ready' ? state.cycleKey : state.status]);
-      React.useEffect(() => {
-        if (!open) return undefined;
-        const onKeyDown = (event) => {
-          if (event.key !== 'Escape') return;
-          event.preventDefault();
-          setOpen(false);
-          setCalibrating(false);
-          if (triggerRef.current) triggerRef.current.focus();
-        };
-        const onPointerDown = (event) => {
-          if (rootRef.current && !rootRef.current.contains(event.target)) { setOpen(false); setCalibrating(false); }
-        };
-        document.addEventListener('keydown', onKeyDown);
-        document.addEventListener('pointerdown', onPointerDown, true);
-        return () => {
-          document.removeEventListener('keydown', onKeyDown);
-          document.removeEventListener('pointerdown', onPointerDown, true);
-        };
-      }, [open]);
+      usePanel(open && state.status !== 'hidden',rootRef,triggerRef,()=>{setOpen(false);setCalibrating(false);});
       React.useEffect(() => {
         if (!open) return undefined;
         const timer = setInterval(() => { rerender(value => value + 1); }, 15000);
         return () => clearInterval(timer);
       }, [open]);
-      if (state.status === 'hidden') return null;
+      const pendingSetupKey = state.status === 'ready' && state.cycle !== null && state.cycle !== undefined && state.cycle.source === 'pending'
+        ? state.cycleKey
+        : null;
+      React.useEffect(() => {
+        if (pendingSetupKey !== null) setOpen(true);
+      }, [pendingSetupKey]);
+      if (state.status === 'hidden') return h('button',{className:'dsm-action',type:'button',onClick:menu,title:'DeepSeek'},wide?(zh?'未登录 · 切换模式':'Signed out · Switch'):h(Brand,{mode:'ds',size:22}));
 
       const balanceReady = state.status === 'ready';
       const amount = balanceReady && state.total ? formatBalance(state.total.value, state.total.symbol) : '—';
       const fresh = balanceReady && state.stale !== true;
       const cycle = balanceReady ? state.cycle : null;
+      const needsSetup = balanceReady && cycle !== null && cycle !== undefined && cycle.source === 'pending';
       const limit = cycle && cycle.limit ? cycle.limit : null;
       const limitText = limit !== null && state.total ? formatBalance(limit, state.total.symbol) : '—';
       const bs = balanceState(balanceReady ? state.total : null, limit, fresh);
@@ -777,9 +1352,9 @@ window.__ModuleLoader__.load({
       const trigger = h('button', {
         ref: triggerRef, type: 'button', className: 'dsh-ub-trigger',
         onClick: toggle, 'aria-expanded': open, 'aria-haspopup': 'dialog', 'aria-controls': PANEL_ID,
-        'aria-label': label, title: wide ? undefined : amount + ' · ' + (usageReady ? tokenCompact : '—'),
+        'aria-label': label, title:'DeepSeek · '+label,
       },
-        balanceRing,
+        wide ? balanceRing : h(Brand,{mode:'ds',size:22}),
         wide && h('span', { className: 'dsh-ub-amount' }, amount),
         wide && ring,
         wide && h('span', { className: 'dsh-ub-token' }, tokenCompact),
@@ -791,42 +1366,80 @@ window.__ModuleLoader__.load({
         setCalibrationError('');
         setCalibrating(true);
       };
-      const submitCalibration = (value) => {
+      const submitLimit = (value, source) => {
         const trimmed = value.trim();
         const parsed = parseDecimal(trimmed);
         if (parsed === null || parsed.negative || parsed.digits === '') { setCalibrationError(t('invalidLimit')); return; }
-        if (calibrateLimit(trimmed) === true) { setCalibrating(false); setCalibrationError(''); }
+        if (calibrateLimit(trimmed, source) === true) { setCalibrating(false); setCalibrationError(''); setDraft(''); }
         else setCalibrationError(t('invalidLimit'));
       };
+      const submitCalibration = (value) => submitLimit(value, 'manual');
 
-      const panel = open && h('div', { id: PANEL_ID, className: 'dsh-ub-panel', role: 'dialog', 'aria-label': t('details'), 'aria-modal': false },
-        h('div', { className: 'dsh-ub-balance-block' },
-          h('div', { className: 'dsh-ub-row' },
-            h('span', { className: 'dsh-ub-label-group' },
-              h('span', { className: 'dsh-ub-label' }, t('accountBalance')),
-              bs.topUp && h('a', {
-                className: 'dsh-ub-topup-link', href: topUpHref, target: '_blank', rel: 'noopener noreferrer', 'aria-label': t('topUpAccessible'),
-                onClick: () => { followTopUp(); },
-              }, t('topUp'), h(ArrowUpRight)),
-            ),
-            h('span', { className: 'dsh-ub-value', 'data-field': 'balance' }, amount),
+      const panel = open && h('div', { id: PANEL_ID, popover:'manual', tabIndex:-1, className: 'dsh-ub-panel dsm-go dsm-unified', role: 'dialog', 'aria-label': t('details'), 'aria-modal': false },
+        h(Head,{mode:'ds',zh,menu:()=>{setOpen(false);menu();}}),
+        needsSetup && h('div', { className: 'dsh-ub-calibration dsh-ub-onboarding', role: 'group', 'aria-label': t('setupTitle') },
+          h('div', { className: 'dsh-ub-cal-title' }, t('setupTitle')),
+          h('div', { className: 'dsh-ub-cal-hint' }, t('setupHint')),
+          h('button', {
+            type: 'button', className: 'dsh-ub-cal-preset', disabled: !positiveCurrent,
+            onClick: () => submitLimit(plainDecimal(state.total.value), 'initial'),
+          }, t('setupUseCurrent').replace('{amount}', amount)),
+          h('form', { className: 'dsh-ub-cal-form', onSubmit: (event) => { event.preventDefault(); submitLimit(draft, 'manual'); } },
+            h('input', {
+              className: 'dsh-ub-cal-input', type: 'text', inputMode: 'decimal', autoComplete: 'off', spellCheck: false,
+              value: draft, placeholder: t('manualPlaceholder'), 'aria-label': t('setupManualLabel'),
+              onChange: (event) => { setDraft(event.target.value); setCalibrationError(''); },
+            }),
+            h('button', { type: 'submit', className: 'dsh-ub-cal-submit', disabled: draft.trim() === '' }, t('setupConfirm')),
           ),
-          h('div', { className: 'dsh-ub-subrow', 'data-tone': bs.tone },
-            h('span', { className: 'dsh-ub-limit', 'data-field': 'limit' }, t('limit') + ' ' + limitText),
-            h('span', { className: 'dsh-ub-remaining dsh-ub-rem-' + bs.tone, 'data-field': 'remaining' }, remainingText),
-          ),
-          cycle && cycle.pending && h('div', { className: 'dsh-ub-hint', role: 'status' }, t('confirming')),
-          cycle && !cycle.pending && cycle.source === 'initial' && h('div', { className: 'dsh-ub-hint' }, t('provisional')),
+          calibrationError !== '' && h('div', { className: 'dsh-ub-cal-error', role: 'alert' }, calibrationError),
         ),
-        h('div', { className: 'dsh-ub-metrics' },
-          h('div', { className: 'dsh-ub-row' }, h('span', { className: 'dsh-ub-label' }, t('todaySpend')), h('span', { className: 'dsh-ub-value', 'data-field': 'spend' }, spend)),
-          h('div', { className: 'dsh-ub-row' }, h('span', { className: 'dsh-ub-label' }, t('todayToken')), h('span', { className: 'dsh-ub-value', 'data-field': 'tokens' }, tokenFull)),
-        ),
-        h('div', { className: 'dsh-ub-legend', 'data-ready': usageReady ? 'true' : 'false' },
-          h('span', { className: 'dsh-ub-legend-item' }, h('i', { className: 'dsh-ub-dot', 'data-series': 'input' }), t('input') + ' ' + inputCompact),
-          h('span', { className: 'dsh-ub-legend-item' }, h('i', { className: 'dsh-ub-dot', 'data-series': 'output' }), t('output') + ' ' + outputCompact),
-        ),
-        h('div', { className: 'dsh-ub-divider' }),
+        h('table',{'aria-label':t('accountBalance')},
+          h('thead',null,h('tr',null,h('th',null,zh?'账户':'Account'),h('th',null,zh?'剩余比例':'Remaining'),h('th',null,zh?'金额':'Amount'))),
+          h('tbody',null,
+            h('tr',{'data-level':bs.tone},
+              h('th',{scope:'row'},t('accountBalance')),
+              h('td',null,h('div',{className:'dsm-go-quota',title:remainingText},
+                h(Bar,{ratio:bs.ratio,label:t('accountBalance')}),
+                h('span',{className:'dsm-go-left','data-field':'remaining'},bs.percent===null?'—':bs.percent+'%'))),
+              h('td',{'data-field':'balance',className:'dsm-money'},amount)),
+            h('tr',null,h('th',{scope:'row',colSpan:2},t('limit')),h('td',{'data-field':'limit',className:'dsm-money'},limitText)),
+            h('tr',null,h('th',{scope:'row',colSpan:2},t('todaySpend')),h('td',{'data-field':'spend',className:'dsm-money'},spend)))),
+        bs.topUp&&h('a',{className:'dsh-ub-topup-link',href:topUpHref,target:'_blank',rel:'noopener noreferrer','aria-label':t('topUpAccessible'),onClick:()=>followTopUp()},t('topUp'),h(ArrowUpRight)),
+        cycle&&cycle.pending&&h('div',{className:'dsh-ub-hint',role:'status'},t('confirming')),
+        cycle&&!cycle.pending&&cycle.source==='initial'&&h('div',{className:'dsh-ub-hint'},t('provisional')),
+        h('details',{className:'dsm-go-day'},
+          h('summary',null,h('span',null,t('todayToken')),h('span',{className:'dsm-go-value','data-field':'tokens'},tokenFull),h(ChevronUp)),
+          h('div',{className:'dsm-go-extra dsm-sub'},
+            h('div',{className:'dsm-between'},h('span',{className:'dsh-ub-legend-item'},h('i',{className:'dsh-ub-dot','data-series':'input'}),t('input')),h('strong',null,usageReady?fullInteger(inputTokens):'—')),
+            h('div',{className:'dsm-between'},h('span',{className:'dsh-ub-legend-item'},h('i',{className:'dsh-ub-dot','data-series':'output'}),t('output')),h('strong',null,usageReady?fullInteger(outputTokens):'—')))),
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
         h('div', { className: 'dsh-ub-foot' },
           h('span', { className: 'dsh-ub-sync', 'data-stale': stale ? 'true' : 'false' }, syncText),
           h('span', { className: 'dsh-ub-foot-actions' },
@@ -861,7 +1474,7 @@ window.__ModuleLoader__.load({
       );
 
       return h(React.Fragment, null,
-        h('style', { key: 'style' }, STYLE),
+
         h('div', {
           key: 'root', ref: rootRef, className: 'dsh-ub-root', 'data-rail': wide === false ? 'true' : 'false',
           'data-stale': stale ? 'true' : 'false', 'data-state': state.status, 'data-usage-state': usage.status, 'data-open': open ? 'true' : 'false',
@@ -941,11 +1554,15 @@ window.__ModuleLoader__.load({
           const ownerKey = pendingKeyOf(cycleKey, generation);
           let record = readStoredCycle(accountId, currency, generation);
           if (record === null) {
-            if (total === null || compareDecimal(total.value, '0') <= 0) {
-              return { cycleKey, record: { accountId, currency, limit: null, lastRecharge: recharge ?? '0e0', updatedAt: now, source: null }, pending: false };
-            }
-            record = { accountId, currency, limit: total.value, lastRecharge: recharge ?? '0e0', updatedAt: now, source: 'initial' };
+            record = { accountId, currency, limit: null, lastRecharge: recharge ?? '0e0', updatedAt: now, source: 'pending' };
             writeStoredCycle(accountId, currency, generation, record);
+            return { cycleKey, record, pending: false };
+          }
+          if (record.limit === null) {
+            if (recharge !== null && recharge !== record.lastRecharge) {
+              record = { ...record, lastRecharge: recharge, updatedAt: now };
+              writeStoredCycle(accountId, currency, generation, record);
+            }
             return { cycleKey, record, pending: false };
           }
           if (pendingTopUp !== null && pendingTopUp.ownerKey === ownerKey) {
@@ -1011,14 +1628,15 @@ window.__ModuleLoader__.load({
           }, BALANCE_POLICY.recheckDelayMs);
         }
 
-        const calibrateLimit = (value) => {
+        const calibrateLimit = (value, source = 'manual') => {
           if (balanceSnapshot.status !== 'ready' || balanceSnapshot.stale === true || !balanceSnapshot.total || balanceSnapshot.cycleKey === null) return false;
           const parsed = parseDecimal(value);
           if (parsed === null || parsed.negative || parsed.digits === '') return false;
+          const recordSource = ['initial', 'manual'].includes(source) ? source : 'manual';
           const record = {
             accountId: balanceSnapshot.accountId, currency: balanceSnapshot.total.currency,
             limit: value, lastRecharge: balanceSnapshot.recharge ?? balanceSnapshot.cycle.lastRecharge,
-            updatedAt: Date.now(), source: 'manual',
+            updatedAt: Date.now(), source: recordSource,
           };
           pendingTopUp = null;
           pendingOwnerKey = null;
@@ -1043,6 +1661,10 @@ window.__ModuleLoader__.load({
           else publishBalance({ status: 'unavailable' });
         };
 
+        const modes = createModes(mode => {
+          if (mode === 'ds') sync(ctx.accountUi.getSnapshot(), true);
+          else sync({}, true);
+        });
         const refresh = () => {
           if (disposed || !signedIn) return Promise.resolve();
           if (refreshing !== undefined) return refreshing;
@@ -1142,7 +1764,7 @@ window.__ModuleLoader__.load({
 
         const sync = (state, reset) => {
           if (disposed) return;
-          const active = state.view !== undefined && state.view.status === 'credential-stored' && !state.failed;
+          const active = modes.getSnapshot().mode === 'ds' && state.view !== undefined && state.view.status === 'credential-stored' && !state.failed;
           if (!active) {
             signedIn = false;
             revision += 1;
@@ -1205,11 +1827,17 @@ window.__ModuleLoader__.load({
           };
         }, 'dsh-meter: account lifetime');
 
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['sessions','modelDirectories'], scope => {
+            scope.effect(() => watchSelection(scope,modes), 'dsh-meter: watch provider');
+          });
+        }
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
           name: 'sidebar.footer.action', id: 'account-usage-bar', order: 10, locale: NS,
-          inject: () => ({ hooks: { balance: balanceStore, usage: usageStore }, wake, refreshNow, calibrateLimit, followTopUp }),
-        }, UsageBar));
+          inject: () => ({ modes, chinese: ctx.locale.getSnapshot().active.startsWith('zh'), hooks: { balance: balanceStore, usage: usageStore }, wake, refreshNow, calibrateLimit, followTopUp }),
+        }, Meter));
       },
     };
   },
 });
+

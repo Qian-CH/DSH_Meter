@@ -120,7 +120,7 @@ const ctx = {
   },
   webServer: {
     register(route) {
-      usageResource = route.resource;
+      if (route.path === '/api/dsh-meter/usage') usageResource = route.resource;
       return () => {};
     },
   },
