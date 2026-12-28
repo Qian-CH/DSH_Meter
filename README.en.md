@@ -6,7 +6,7 @@
 
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
-> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.1.2`, compatible with Windows DSH Desktop `0.4.0-rc.1` (see `engines.dsh` in `package.json` for the supported range).
+> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.2.0`, compatible with Windows DSH Desktop `0.4.0-rc.1` (see `engines.dsh` in `package.json` for the supported range).
 
 ## What it does
 
@@ -57,14 +57,16 @@ The inference has blind spots. If spending immediately offsets a top-up before t
 |---|---|---|
 | Balance, account | `ctx.remote.account.getBalance/getProfile` through DSH's existing signed-in account | Reuses the DSH session; no extra credentials and no login bypass |
 | Today's tokens, requests, models | Persisted local DSH session logs | Host route `GET /api/dsh-meter/usage`; Beijing calendar day; only `deepseek*` provider records counted |
-| Spend estimate | Prices, peak windows, and holidays in [pricing.js](pricing.js) | Rounded for display; `—` if any encountered model is unknown to the price table |
-| Local sync/refresh | Same-origin fetch and existing account events | No third-party server involved |
+| Spend estimate | Prices/peak windows in [pricing.js](pricing.js) and the dynamic holiday calendar in [holidays.js](holidays.js) | Rounded for display; `—` for an unknown model or a year with no holiday data |
+| Local sync/refresh | Same-origin fetch, existing account events, and holiday JSON updates | Business data stays local; holiday updates fetch public data only |
 
 Counting rules:
 
 - Only final provider usage on each `assistant/message` is counted. Reasoning tokens are already included in `outputTokens`, so they are not added again.
 - `cacheReadTokens` is part of input. Displayed input = uncached `inputTokens` + cache reads + cache writes; output is shown separately.
 - The fork-inherited event prefix is skipped, and requests are deduplicated by persisted session ID + event sequence. Multiple tabs, reconnects, and repeated polling therefore do not double count; today's totals survive a DSH restart.
+- The Host caches parsed usage summaries per session and checks a lightweight observation signature (source, cursor, inherited-prefix length, durable revision). Only changed or new sessions trigger a complete log read.
+- The holiday calendar bundles the 2026 and 2027 State Council schedules. On startup the Host tries to fetch the current Beijing year and the next year from [holiday-cn](https://github.com/NateScarlet/holiday-cn) JSON (GitHub raw first, jsDelivr as a fallback), validates years/dates, hot-swaps the data, and writes a DSH user cache (by default `~/.dsh/cache/dsh-meter-holidays.json`; when `DSH_PROFILE_DIR` is provided, `cache/dsh-meter-holidays.json` inside that profile). It refreshes every 24 hours, keeps the cache/bundled data on failure, and retries every 6 hours. Newly published years such as 2027 are picked up without editing code or shipping a new plugin release.
 - Usage attributable to local sessions, including attributable subagents, is aggregated. The natural day changes at midnight Beijing time and never resets the balance cycle.
 
 ### Price estimate
@@ -78,13 +80,15 @@ Counting rules:
 | deepseek-v4-pro | peak | ¥0.30 | ¥9 | ¥27 |
 | deepseek-v4-pro | off-peak | ¥0.15 | ¥4.5 | ¥13.5 |
 
-Prices were retrieved from DeepSeek's official documentation on 2026-12-19. Peak hours are 09:00–12:00 and 14:00–18:00 Beijing time on weekdays excluding Chinese statutory holidays; all other times are off-peak. Each request is priced at its recorded completion time, and cache writes are estimated at the cache-miss input price. The holiday table currently covers 2026 only.
+Prices were retrieved from DeepSeek's official documentation on 2026-12-19. Peak hours are 09:00–12:00 and 14:00–18:00 Beijing time, Monday–Friday, excluding statutory holiday dates; all other times are off-peak. Each request is priced at its recorded completion time, and cache writes are estimated at the cache-miss input price.
 
-This is an **estimate**. Official price changes, promotional credits, discounts, and billing rounding can make actual charges differ. A dash means an encounter with an unpriced model, not zero spend. Update [pricing.js](pricing.js) when prices or holidays change.
+The bundled holiday baseline comes from State Council notices: the [2026 notice](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm) and the [2027 notice, 国办发明电〔2026〕10号](https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm). Online updates use the JSON maintained by holiday-cn, whose `papers` field retains the corresponding gov.cn notice URLs. If an event's year has no data at all in the current calendar (for example, the next year's schedule is not yet published and nothing is cached), the plugin still conservatively shows `—` for that day's spend and lists the year in `uncoveredHolidayYears`. That is a guard for genuinely missing data, not a substitute for the 2027 data.
+
+This is an **estimate**. Official price changes, promotional credits, discounts, and billing rounding can make actual charges differ. A dash means an unpriced model or missing holiday data for that year was encountered, not zero spend. Update [pricing.js](pricing.js) when official prices change; `holidays.js` refreshes holiday data automatically and also keeps an editable offline baseline.
 
 ## Privacy
 
-- No second account, no reading or storing DSH login secrets, no telemetry or analytics SDK, and no third-party network calls.
+- No second account, no reading or storing DSH login secrets, and no telemetry or analytics SDK. Apart from holiday updates, no network requests are made; holiday refreshes request the public holiday-cn JSON from `raw.githubusercontent.com` / `cdn.jsdelivr.net` and send no account, session, or machine data.
 - Usage is aggregated inside the local DSH Host from token counts, timing, and model metadata. Conversation text is not returned by the route or written into cycle records.
 - `localStorage` holds only balance baselines and the limit needed for the local cycle. It can be inspected or cleared in browser developer tools.
 - The top-up link opens DeepSeek's official platform only when clicked. Sign-in and payment there are outside this plugin.
@@ -109,7 +113,8 @@ A local-directory install links the folder, so keep it in place while installed.
 There is no settings page. Edit these values and reload DSH:
 
 - **Balance thresholds:** `BALANCE_POLICY` at the top of [client.js](client.js). Monetary thresholds are decimal strings to keep exact precision.
-- **Prices and holidays:** `PRICING_INFO`, `MODEL_PRICES`, and `CN_HOLIDAYS` in [pricing.js](pricing.js). Keep the `peak` / `offPeak` tiers with `cacheHit` / `cacheMiss` / `output` when adding a model.
+- **Prices:** `PRICING_INFO` and `MODEL_PRICES` in [pricing.js](pricing.js). Keep the `peak` / `offPeak` tiers with `cacheHit` / `cacheMiss` / `output` when adding a model.
+- **Holidays:** normally no edit is needed. `BUNDLED_HOLIDAYS` in [holidays.js](holidays.js) is the offline baseline and `HOLIDAY_DATA_SOURCES` controls the online sources; the Host refreshes the current and next year and caches successful results.
 - **Refresh cadence:** [client.js](client.js) normally polls balance every 30 s and usage every 5 s, with immediate refreshes when the page becomes visible or gains focus. An open card updates its relative timestamp every 15 s.
 
 ## Compatibility and limits
@@ -126,8 +131,9 @@ There is no settings page. Edit these values and reload DSH:
 ```text
 DSH_Meter/
 ├── client.js          # browser: dual-ring UI, balance policy, cycle state, refresh
-├── index.js           # host: session-log aggregation and cost calculation
-├── pricing.js         # official prices, peak windows, 2026 holidays
+├── index.js           # host: incremental session-log aggregation and cost calculation
+├── pricing.js         # official prices and peak windows
+├── holidays.js        # dynamic holiday calendar: 2026/2027 baseline, online refresh, cache
 ├── cordis.patch.yml   # DSH bundle declaration
 ├── locale/            # English/Chinese plugin-list titles and descriptions
 ├── icon.svg           # original wallet icon
@@ -139,10 +145,10 @@ With Node.js 24, from the repository root:
 
 ```powershell
 npm run check   # syntax-check host and browser scripts
-npm test        # dependency-free pricing, day-boundary, and package-metadata tests
+npm test        # dependency-free pricing, day-boundary, holiday refresh/cache, host-route cache, and package-metadata tests
 ```
 
-The CI workflow runs the same checks on every push and pull request. Automated tests cover pure functions and packaging only; host rendering still needs a visual check in DSH.
+The CI workflow runs the same checks on every push and pull request. Automated tests cover pure functions, packaging, holiday refresh/fallback/cache behavior, and the Host route's incremental cache, filtering, and holiday-coverage behavior; host rendering still needs a visual check in DSH.
 
 ## License
 

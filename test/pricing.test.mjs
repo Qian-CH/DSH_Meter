@@ -8,6 +8,9 @@ import {
   beijingParts,
   isPeakTime,
 } from '../pricing.js';
+import { HolidayCalendar } from '../holidays.js';
+
+const calendar = new HolidayCalendar();
 
 test('Beijing calendar parts and day key use UTC+8', () => {
   assert.equal(beijingDayKey(Date.parse('2026-12-19T15:59:59Z')), '2026-12-19');
@@ -22,7 +25,7 @@ test('Beijing calendar parts and day key use UTC+8', () => {
 });
 
 test('a normal weekday is peak only in the two published windows', () => {
-  const peak = (hhmm) => isPeakTime(Date.parse(`2026-12-21T${hhmm}:00+08:00`));
+  const peak = (hhmm) => isPeakTime(Date.parse(`2026-12-21T${hhmm}:00+08:00`), calendar);
 
   assert.equal(peak('08:59'), false);
   assert.equal(peak('09:00'), true);
@@ -35,9 +38,9 @@ test('a normal weekday is peak only in the two published windows', () => {
 });
 
 test('weekends and listed statutory holidays are off-peak', () => {
-  assert.equal(isPeakTime(Date.parse('2026-12-19T10:00:00+08:00')), false);
-  assert.equal(isPeakTime(Date.parse('2026-12-20T15:00:00+08:00')), false);
-  assert.equal(isPeakTime(Date.parse('2026-10-01T10:00:00+08:00')), false);
+  assert.equal(isPeakTime(Date.parse('2026-12-19T10:00:00+08:00'), calendar), false);
+  assert.equal(isPeakTime(Date.parse('2026-12-20T15:00:00+08:00'), calendar), false);
+  assert.equal(isPeakTime(Date.parse('2026-10-01T10:00:00+08:00'), calendar), false);
 });
 
 test('price metadata is complete for every listed model tier', () => {

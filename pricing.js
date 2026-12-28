@@ -3,7 +3,7 @@
  * Source: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
  * Retrieved 2026-12-19. Update this file when the official price page changes.
  *
- * Peak hours are Beijing time, Monday–Friday excluding Chinese statutory holidays:
+ * Peak hours are Beijing time, Monday–Friday excluding statutory holidays from the holiday calendar:
  * 09:00–12:00 and 14:00–18:00. All other times (nights, weekends, holidays) are off-peak.
  */
 export const PRICING_INFO = Object.freeze({
@@ -26,17 +26,6 @@ export const MODEL_PRICES = Object.freeze({
     offPeak: Object.freeze({ cacheHit: 0.15, cacheMiss: 4.5, output: 13.5 }),
   }),
 });
-
-/** Weekdays that are Chinese statutory holidays (all day off-peak). Source: State Council 2026 schedule. */
-const CN_HOLIDAYS = new Set([
-  '2026-01-01', '2026-01-02',
-  '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-23',
-  '2026-04-06',
-  '2026-05-01', '2026-05-04', '2026-05-05',
-  '2026-06-19',
-  '2026-09-25',
-  '2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07',
-]);
 
 /**
  * Beijing wall-clock parts for one epoch millisecond value. China has no daylight saving time.
@@ -62,10 +51,14 @@ export function beijingDayKey(ms) {
 /**
  * Whether a request completion time falls in DeepSeek's peak-price window.
  * @param {number} ms epoch milliseconds.
+ * @param {{ isHolidayDate(date: string): boolean }} calendar holiday calendar for the timestamp's year.
  */
-export function isPeakTime(ms) {
+export function isPeakTime(ms, calendar) {
+  if (!calendar || typeof calendar.isHolidayDate !== 'function') {
+    throw new TypeError('isPeakTime requires a holiday calendar');
+  }
   const p = beijingParts(ms);
   if (p.weekday === 0 || p.weekday === 6) return false;
-  if (CN_HOLIDAYS.has(beijingDayKey(ms))) return false;
+  if (calendar.isHolidayDate(beijingDayKey(ms))) return false;
   return (p.hour >= 9 && p.hour < 12) || (p.hour >= 14 && p.hour < 18);
 }

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · 简体中文</p>
 
-> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `2.1.2`，适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
+> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `2.2.0`，适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
 
 ## 它解决什么
 
@@ -57,14 +57,16 @@ DSH 侧栏底部本来只有账号入口。DSH_Meter 在它**上方**增加一�
 |---|---|---|
 | 余额、账号 | DSH 已登录账号的 `ctx.remote.account.getBalance/getProfile` | 复用 DSH 登录态，不新增密钥，不绕过登录 |
 | 今日 Token、请求数、模型 | DSH 持久化的本机会话日志 | Host 路由 `GET /api/dsh-meter/usage` 聚合；北京自然日；只计 provider 为 `deepseek*` 的记录 |
-| 今日花费估算 | [pricing.js](pricing.js) 中的单价、峰谷规则与节假日表 | 默认展示到分，未知模型时显示 `—` |
-| 自己的同步/刷新 | 浏览器同源请求和现有账号事件 | 不依赖第三方服务器 |
+| 今日花费估算 | [pricing.js](pricing.js) 的单价/峰谷规则与 [holidays.js](holidays.js) 的动态节假日日历 | 默认展示到分；未知模型或缺少对应年份节假日数据时显示 `—` |
+| 自己的同步/刷新 | 浏览器同源请求、现有账号事件和节假日 JSON 更新 | 业务数据不离开本机；节假日更新只请求公开数据 |
 
 去重与归属规则：
 
 - 每条 `assistant/message` 的最终 provider usage 才计数；推理 Token 已包含在 `outputTokens` 中，不重复加。
 - `cacheReadTokens` 计入输入总量；展示时输入 = `inputTokens` 未缓存部分 + 缓存读取 + 缓存写入，输出单列。
 - 跳过 fork 继承的事件前缀，用“会话 ID + 持久化序号”去重，因此多开页签、重连、重复轮询不会重复计费，且重启 DSH 后当日统计仍在。
+- Host 端为每个会话缓存已解析的用量摘要，并用会话观察签名（来源、游标、继承前缀长度、持久化修订号）判断是否变化；只有变化或新增的会话才重新读取完整日志。
+- 节假日日历内置 2026、2027 年国务院放假安排；Host 启动后会尝试从 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 的 JSON（依次尝试 GitHub raw、jsDelivr）获取当前北京年份和下一年份，校验年份与日期后热更新，并写入 DSH 用户缓存（默认 `~/.dsh/cache/dsh-meter-holidays.json`；若环境提供了 `DSH_PROFILE_DIR`，则写到该 profile 的 `cache/dsh-meter-holidays.json`）。之后每 24 小时刷新一次，失败时保留缓存/内置数据并每 6 小时重试。新一年度安排发布后会自动纳入，无需改代码或重发版本来补 2027 这类数据。
 - 只聚合可归属到本机会话的使用量，包括可归属的子代理用量；午夜按北京时间切换自然日，不影响余额周期。
 
 ### 费用估算口径
@@ -78,13 +80,15 @@ DSH 侧栏底部本来只有账号入口。DSH_Meter 在它**上方**增加一�
 | deepseek-v4-pro | 高峰 | ¥0.30 | ¥9 | ¥27 |
 | deepseek-v4-pro | 低谷 | ¥0.15 | ¥4.5 | ¥13.5 |
 
-价格取自 DeepSeek 官方文档（2026-12-19 检索）。高峰为北京时间工作日 09:00–12:00、14:00–18:00，剔除法定节假日；其余时段为低谷。费用按每条请求记录的完成时间计价，缓存写入按未命中输入价估算。节假日表目前只覆盖 2026 年。
+价格取自 DeepSeek 官方文档（2026-12-19 检索）。高峰为北京时间周一至周五 09:00–12:00、14:00–18:00，剔除法定节假日；其余时段为低谷。费用按每条请求记录的完成时间计价，缓存写入按未命中输入价估算。
 
-这是**估算**：官方调价、赠送额度、折扣、计费取整等都可能让实际扣费不同。花费显示 `—` 表示当日有未收录模型，不能据此认为花费为零。价格或节假日变化时请更新 [pricing.js](pricing.js)。
+节假日日历的内置基线来自国务院通知：2026 年依据 [国办发明电〔2025〕相关通知](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)，2027 年依据 [国办发明电〔2026〕10号](https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm)。在线更新使用 holiday-cn 整理的 JSON，其 `papers` 字段保留了对应的中国政府网原文链接。若某个事件所在年份在当前日历中完全没有可用数据（例如新一年度安排尚未发布、又无缓存），仍会保守地把当天花费显示为 `—`，并在响应的 `uncoveredHolidayYears` 中列出；这是数据真实缺失时的保护，不是 2027 这种情况的替代方案。
+
+这是**估算**：官方调价、赠送额度、折扣、计费取整等都可能让实际扣费不同。花费显示 `—` 表示当日有未收录模型或缺少对应年份节假日数据，不能据此认为花费为零。官方调价后请更新 [pricing.js](pricing.js)；节假日数据由 `holidays.js` 自动刷新，也可手工修改其中的内置基线。
 
 ## 隐私边界
 
-- 不使用额外账号，不读取或保存 DSH 的登录密钥；不包含遥测、统计 SDK 或第三方网络请求。
+- 不使用额外账号，不读取或保存 DSH 的登录密钥；不包含遥测或统计 SDK。除节假日数据刷新外不发起网络请求；刷新会向 `raw.githubusercontent.com` / `cdn.jsdelivr.net` 请求公开的 holiday-cn JSON，不携带账号、会话或本机数据。
 - 用量统计在 DSH Host 本机完成，只读取 Token 计数、时间和模型等元数据；不把对话正文发送到其他服务，也不存入余额周期记录。
 - `localStorage` 只保存本插件周期所需的余额基线和上限；浏览器开发者工具中可查看或清除。
 - 点击充值链接会在浏览器打开 DeepSeek 官方平台，之后的登录与支付流程由官方站点负责，与本插件无关。
@@ -109,7 +113,8 @@ git clone https://github.com/Qian-CH/DSH_Meter.git
 没有单独的设置页面，以下常量可直接修改后重载 DSH：
 
 - **余额预警**：[client.js](client.js) 顶部 `BALANCE_POLICY`。金额阈值用字符串以保留十进制精度。
-- **单价与节假日**：[pricing.js](pricing.js) 的 `PRICING_INFO`、`MODEL_PRICES`、`CN_HOLIDAYS`。收录新模型时保持字段 `peak` / `offPeak` 及 `cacheHit` / `cacheMiss` / `output`。
+- **单价**：[pricing.js](pricing.js) 的 `PRICING_INFO`、`MODEL_PRICES`。收录新模型时保持字段 `peak` / `offPeak` 及 `cacheHit` / `cacheMiss` / `output`。
+- **节假日**：正常无需修改；[holidays.js](holidays.js) 的 `BUNDLED_HOLIDAYS` 是离线基线，`HOLIDAY_DATA_SOURCES` 控制在线源，Host 会自动刷新当前和下一年份并缓存成功结果。
 - **刷新频率**：[client.js](client.js) 中余额默认 30 秒、今日用量 5 秒轮询一次；页面重新可见或获得焦点时会主动刷新。打开详情时，相对同步时间每 15 秒刷新。
 
 ## 兼容性与已知限制
@@ -126,8 +131,9 @@ git clone https://github.com/Qian-CH/DSH_Meter.git
 ```text
 DSH_Meter/
 ├── client.js          # 浏览器端：双环 UI、余额策略、周期状态机、刷新
-├── index.js           # Host 端：读取会话日志，聚合当日用量与费用
-├── pricing.js         # 官方单价、峰谷时段、2026 节假日
+├── index.js           # Host 端：增量读取会话日志，聚合当日用量与费用
+├── pricing.js         # 官方单价与峰谷时段
+├── holidays.js        # 动态节假日日历：2026/2027 基线、在线刷新与缓存
 ├── cordis.patch.yml   # DSH bundle 挂载声明
 ├── locale/            # 插件列表的英文/中文标题与说明
 ├── icon.svg           # 原创钱包图标
@@ -139,10 +145,10 @@ DSH_Meter/
 
 ```powershell
 npm run check   # 对 Host 与浏览器脚本做语法检查
-npm test        # 定价/日界线/包元数据的无依赖测试
+npm test        # 定价、日界线、节假日刷新/缓存、Host 路由缓存与包元数据的无依赖测试
 ```
 
-CI 工作流会在每次 push 和 pull request 时执行同样两项。自动测试只覆盖纯函数与包结构；宿主 UI 渲染仍需在 DSH 中人工查看。
+CI 工作流会在每次 push 和 pull request 时执行同样两项。自动测试覆盖纯函数、包结构、节假日在线刷新/回退/缓存以及 Host 路由的增量缓存、过滤与节假日覆盖行为；宿主 UI 渲染仍需在 DSH 中人工查看。
 
 ## 许可
 
