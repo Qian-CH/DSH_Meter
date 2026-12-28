@@ -15,7 +15,7 @@ test('the manifest is a self-contained DSH bundle', () => {
   assert.equal(manifest.author, 'Qian-CH');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
-  assert.equal(manifest.engines.dsh, '^0.3.0-rc.4');
+  assert.equal(manifest.engines.dsh, '^0.4.0-rc.1');
 });
 
 test('the bundle row, client module ID, and manifest name agree', async () => {

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · 简体中文</p>
 
-> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `2.1.1`，在 Windows 版 DSH Desktop `0.3.0-rc.4` 上开发并验证。
+> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `2.1.2`，适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
 
 ## 它解决什么
 
@@ -91,7 +91,7 @@ DSH 侧栏底部本来只有账号入口。DSH_Meter 在它**上方**增加一�
 
 ## 安装
 
-环境：DSH Desktop `0.3.0-rc.4` 或同一 `0.3.x` 版本系列（见 `package.json` 的 `engines.dsh`）。目前只在 **Windows Desktop** 上实际验证。
+环境：DSH Desktop `0.4.0-rc.1` 或同一 `0.4.x` 兼容版本系列（见 `package.json` 的 `engines.dsh`）。目前只在 **Windows Desktop** 上实际验证。
 
 ```powershell
 git clone https://github.com/Qian-CH/DSH_Meter.git
@@ -114,7 +114,7 @@ git clone https://github.com/Qian-CH/DSH_Meter.git
 
 ## 兼容性与已知限制
 
-- 已运行验证：DSH Desktop `0.3.0-rc.4`（Windows）、中文与英文界面、浅色主题；侧栏收起窄轨、展开浮层、校准与刷新交互在原开发过程中做过验证。
+- 兼容性验证：DSH Desktop `0.4.0-rc.1`（Windows）下可正常加载。中文与英文界面、浅色主题、侧栏收起窄轨、展开浮层、校准与刷新交互的原始验证环境为 DSH Desktop `0.3.0-rc.4`。
 - 插件依赖 DSH 宿主提供的 `sidebar.footer.action` 插槽、账号远程接口和本地会话查询 API。它们不是稳定的跨版本公共协议；新的 DSH 版本可能需要适配。`engines.dsh` 只声明包兼容范围，不等于逐版本实测。
 - 其他操作系统、其他 DSH 版本、深色主题以及完整键盘/读屏路径没有像上述环境一样逐项回归。欢迎通过 Issue 反馈。
 - 今日花费是官方标价估算而非账单；只覆盖本机持久化的 DeepSeek provider 用量，其他 provider 不计入。

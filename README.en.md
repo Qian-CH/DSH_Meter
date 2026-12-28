@@ -6,7 +6,7 @@
 
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
-> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.1.1`, developed and verified on Windows DSH Desktop `0.3.0-rc.4`.
+> Author: Qian-CH. Community plugin, not an official DeepSeek product. Version `2.1.2`, compatible with Windows DSH Desktop `0.4.0-rc.1` (see `engines.dsh` in `package.json` for the supported range).
 
 ## What it does
 
@@ -91,7 +91,7 @@ This is an **estimate**. Official price changes, promotional credits, discounts,
 
 ## Install
 
-Requires DSH Desktop `0.3.0-rc.4` or a compatible `0.3.x` release (see `engines.dsh`). Actual verification so far is **Windows Desktop only**.
+Requires DSH Desktop `0.4.0-rc.1` or a compatible `0.4.x` release (see `engines.dsh`). Actual verification so far is **Windows Desktop only**.
 
 ```powershell
 git clone https://github.com/Qian-CH/DSH_Meter.git
@@ -114,7 +114,7 @@ There is no settings page. Edit these values and reload DSH:
 
 ## Compatibility and limits
 
-- Verified in use: DSH Desktop `0.3.0-rc.4` on Windows, English and Chinese UI, light theme, collapsed rail, expanded card, calibration, and refresh during development.
+- Compatibility check: loads on DSH Desktop `0.4.0-rc.1` (Windows). The English and Chinese UI, light theme, collapsed rail, expanded card, calibration, and refresh interactions were originally verified on DSH Desktop `0.3.0-rc.4`.
 - It uses DSH's `sidebar.footer.action` slot plus account remotes and local session-query APIs. These are not a stable cross-version contract; a newer DSH release may need adaptation. `engines.dsh` states the package range, not per-release verification.
 - Other operating systems, other DSH releases, dark theme, and complete keyboard/screen-reader paths have not had the same regression coverage. Please report findings in an Issue.
 - Today's spend is a public-price estimate, not a bill, and only persisted local DeepSeek-provider usage is counted.
