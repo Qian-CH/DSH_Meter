@@ -1,164 +1,57 @@
-# 三模式 1.1.0-rc6
-请先阅读[三模式使用说明](使用说明.md)。以下内容仅记录旧版 DeepSeek 功能，版本号、计费归属和安装以新版说明为准。
-
-# DSH_Meter · DSH 极简用量栏
+# DSH_Meter
 
 <p align="center"><img src="icon.svg" width="76" height="76" alt="DSH_Meter 图标"></p>
 
-<p align="center">把账户余额和今日 Token 用量收进 DeepSeek Harness 侧栏的一行双环里——平时简洁，需要时点开看细节。</p>
+<p align="center">在 DeepSeek Harness 侧栏显示账户余额、订阅额度与今日用量。</p>
 
 <p align="center"><a href="README.en.md">English</a> · 简体中文</p>
 
-> 作者：Qian-CH。社区插件，不是 DeepSeek 官方产品。当前版本 `1.0.0+stable`（首个稳定版），适配 Windows 版 DSH Desktop `0.4.0-rc.1`（兼容范围见 `package.json` 的 `engines.dsh`）。
+当前版本：`1.1.0-rc6`（release candidate）。安装与模式配置见[使用说明](使用说明.md)。
 
-## 它解决什么
+## 版本选择
 
-DSH 侧栏底部本来只有账号入口。DSH_Meter 在它**上方**增加一条 28px 高的紧凑信息栏，不遮挡账号行、会话列表或对话区：
+GitHub Releases 同时提供两个版本，按使用场景选择：
 
-`余额环 → 账户余额 → 今日 Token 环 → 今日 Token 简写 → 展开箭头`
-
-- **余额环**从 12 点方向顺时针填充，弧长是 `当前可用余额 ÷ 本期上限`。绿色为正常、橙色为偏低、红色为告急；未知状态为中性灰。余额确知为零时只保留告警色轮廓，不会画成满环。
-- **Token 环**用深蓝表示今日输入占比（含缓存命中），浅蓝表示输出占比。它表达的是用量构成，不会因为余额不足而变色。
-- 两个圆环、两处数字共用同一行基线和一致的字体权重。侧栏折叠成窄轨时，如果宿主仍渲染该位置，则只显示余额环。
-- 点击整行，详情卡片**向上**展开；再次点击、点击外部或按 `Esc` 关闭，`Esc` 会把焦点还给触发按钮。
-
-## 展开后能看什么
-
-1. **账户余额**：直接读取 DSH 当前登录账号的余额。
-2. **本期上限 / 剩余比例**：本地维护的辅助周期。首次使用会先询问是否用当前余额作为初始额度，也可手动填写；之后上涨会自动识别充值并重设上限，也可以手动校准。
-3. **今日花费估算**：按 DeepSeek 官方公开单价和请求完成时的峰谷时段估算，始终带 `≈`。
-4. **今日 Token**：完整整数，以及输入 / 输出图例和紧凑记数。
-5. **同步状态与操作**：最近同步时间、手动刷新、`校准上限`。请求失败时保留上次成功值并标记同步失败。
-
-### 余额状态与充值入口
-
-阈值集中在 [client.js](client.js) 的 `BALANCE_POLICY`：
-
-| 状态 | 判定（从上到下，先命中先生效） | 浮层内的 `去充值 ↗` |
+| 版本 | 定位 | 主要功能 |
 |---|---|---|
-| 红色 · 告急 | 可用余额 ≤ 0；或 CNY 余额 < ¥1；或剩余比例 < 10% | 显示 |
-| 橙色 · 偏低 | 非红色，且 CNY 余额 < ¥5；或剩余比例 < 30% | 显示 |
-| 绿色 · 正常 | 其余已知正常状态 | 隐藏 |
+| `v1.0.0+stable` | 初始稳定版 | DeepSeek 官方账户模式：余额、今日 Token 与费用估算、周期上限、充值识别与校准、低余额提醒、2026/2027 节假日 |
+| `v1.1.0-rc6` | 当前预发布版 | 在稳定版基础上增加 Qoder Credits、OpenCode Go 订阅额度与本机 Token 统计、三模式切换、自定义 provider 关联、首次额度设置、新配色与 DSH 凭据服务读取 |
 
-未知或过期的数据不会触发低余额警告；过期时保留上次值并隐藏充值链接。非 CNY 币种只按耗尽和剩余比例判断，不套用人民币金额阈值。充值链接只会打开 HTTPS 的 `platform.deepseek.com/top_up`，异常链接会回退到官方充值首页。插件不会自动充值或代付。
+两个版本使用同一插件 ID `@local/dsh-meter`，DSH 中只加载其中一个。只使用 DeepSeek 官方账户时选 `v1.0.0+stable`；需要使用 Qoder 或 OpenCode Go 时选 `v1.1.0-rc6`。
 
-## 本期上限如何计算
+## 功能
 
-**“本期上限”是本地辅助值，不是 DeepSeek 官方额度，也不代表实际充值订单。** 它的目的是让“这个月/这个周期还剩百分之多少”有一个稳定参照。
+- **DeepSeek 模式**：侧栏显示账户余额与今日输入/输出 Token 双环；详情显示余额、周期上限与剩余比例、今日费用估算、今日 Token 和同步状态。首次使用可选择当前余额作为初始额度或手动填写，之后自动识别充值并支持手动校准。
+- **OpenCode Go 模式**：显示 5 小时、每周、每月剩余额度，以及本机今日 Token 与请求数。额度查询使用 DSH 设置 → 模型中保存的 `opencode-go` 密钥，凭据引用为 `OPENCODE_GO_API_KEY`。
+- **Qoder 模式**：显示国际版或中国版 CLI 登录账户的套餐、加购包和组织共享 Credits 剩余量、总额与百分比。
+- **模式切换**：点击侧栏品牌 Logo 选择模式，或根据当前会话 provider 弹窗确认；切换只改变显示内容，不改变模型、订阅或计费设置。
 
-- **首次设置**：不再自动把当前余额当成额度。首次拿到余额后，插件会打开详情并询问：用当前余额作为初始额度（`source: initial`），或手动填写最近一次充值后的总余额（`source: manual`）。确认前 `limit` 为空，剩余比例显示 `—`，不会写入猜测值。DSH 目前没有充值/订单历史接口，无法自动拉取近一年充值记录，因此手动填写是替代路径。首次就是零余额时只能手动填写初始额度或等待入账。
-- **可用余额**由充值钱包和正向赠送余额组成；是否充值只看充值钱包（`normal_wallets`），赠送金变化不会误触发新周期。
-- **自动识别充值**：充值钱包相对上次观察上涨时，记录上涨前余额与首次观察到的新总额，稍等约 1.2 秒再发一次全新的余额请求。只有确认充值钱包仍高于上涨前，才提交新上限 `max(首次新总额, 复核总额)`，并更新充值基线（`source: auto`）。复核失败会等下一次独立有效观察，不使用缓存确认。
-- **手动校准**：点击 `校准上限`，可以把当前正余额设为 100%，也可以填写充值后的实际总余额。确认立即生效（`source: manual`）；取消不改任何值。校准只影响本地比例，不会动账户资金或用量统计。
-- **账号隔离**：周期记录按稳定的账号资料 ID + 币种存入浏览器 `localStorage`（前缀 `dsh.usageBar.cycle.v1:`），内容包括上限、上次充值钱包余额、更新时间和来源；没有可靠账号 ID 时只存在内存中，不跨账号继承。退出登录或切换账号会递增代次，丢弃迟到的旧响应。
+## 数据与网络
 
-这套推断有天然盲区：如果充值后立刻消费，使下次查询时充值钱包已经回到原水平，插件可能识别不到；DSH 的余额接口也不提供订单、退款、账期或充值历史信息。请把上限当作显示辅助值，以 DeepSeek 平台账单为准。
-
-## 数据从哪里来
-
-| 数据 | 来源 | 说明 |
-|---|---|---|
-| 余额、账号 | DSH 已登录账号的 `ctx.remote.account.getBalance/getProfile` | 复用 DSH 登录态，不新增密钥，不绕过登录 |
-| 今日 Token、请求数、模型 | DSH 持久化的本机会话日志 | Host 路由 `GET /api/dsh-meter/usage` 聚合；北京自然日；只计 provider 为 `deepseek*` 的记录 |
-| 今日花费估算 | [pricing.js](pricing.js) 的单价/峰谷规则与 [holidays.js](holidays.js) 的动态节假日日历 | 默认展示到分；未知模型或缺少对应年份节假日数据时显示 `—` |
-| 自己的同步/刷新 | 浏览器同源请求、现有账号事件和节假日 JSON 更新 | 业务数据不离开本机；节假日更新只请求公开数据 |
-
-去重与归属规则：
-
-- 每条 `assistant/message` 的最终 provider usage 才计数；推理 Token 已包含在 `outputTokens` 中，不重复加。
-- `cacheReadTokens` 计入输入总量；展示时输入 = `inputTokens` 未缓存部分 + 缓存读取 + 缓存写入，输出单列。
-- 跳过 fork 继承的事件前缀，用“会话 ID + 持久化序号”去重，因此多开页签、重连、重复轮询不会重复计费，且重启 DSH 后当日统计仍在。
-- Host 端为每个会话缓存已解析的用量摘要，并用会话观察签名（来源、游标、继承前缀长度、持久化修订号）判断是否变化；只有变化或新增的会话才重新读取完整日志。
-- 未变化的冷历史会话在 5 分钟重检窗口内不再调用 `observeSession`/`readSession`；一旦会话变为 live 或超过窗口会立即重检，避免大量历史会话拖慢每次轮询。
-- 用量聚合默认 10 秒超时：Host 超时返回 `504` 与 `usage-timeout`，客户端用量请求 12 秒中止并保留旧值、标记同步失败。
-- 节假日日历内置 2026、2027 年国务院放假安排；Host 启动后会尝试从 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 的 JSON（依次尝试 GitHub raw、jsDelivr）获取当前北京年份和下一年份，校验年份与日期后热更新，并写入 DSH 用户缓存（默认 `~/.dsh/cache/dsh-meter-holidays.json`；若环境提供了 `DSH_PROFILE_DIR`，则写到该 profile 的 `cache/dsh-meter-holidays.json`）。之后每 24 小时刷新一次，失败时保留缓存/内置数据并每 6 小时重试。新一年度安排发布后会自动纳入，无需改代码或重发版本来补 2027 这类数据。
-- 只聚合可归属到本机会话的使用量，包括可归属的子代理用量；午夜按北京时间切换自然日，不影响余额周期。
-
-### 费用估算口径
-
-`pricing.js` 当前收录 `deepseek-flash` 与 `deepseek-v4-pro`，单位为人民币 / 百万 Token：
-
-| 模型 | 时段 | 缓存命中输入 | 未命中输入 | 输出 |
-|---|---|---:|---:|---:|
-| deepseek-flash | 高峰 | ¥0.04 | ¥2 | ¥8 |
-| deepseek-flash | 低谷 | ¥0.02 | ¥1 | ¥4 |
-| deepseek-v4-pro | 高峰 | ¥0.30 | ¥9 | ¥27 |
-| deepseek-v4-pro | 低谷 | ¥0.15 | ¥4.5 | ¥13.5 |
-
-价格取自 DeepSeek 官方文档（2026-12-19 检索）。高峰为北京时间周一至周五 09:00–12:00、14:00–18:00，剔除法定节假日；其余时段为低谷。费用按每条请求记录的完成时间计价，缓存写入按未命中输入价估算。
-
-节假日日历的内置基线来自国务院通知：2026 年依据 [国办发明电〔2025〕相关通知](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)，2027 年依据 [国办发明电〔2026〕10号](https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm)。在线更新使用 holiday-cn 整理的 JSON，其 `papers` 字段保留了对应的中国政府网原文链接。若某个事件所在年份在当前日历中完全没有可用数据（例如新一年度安排尚未发布、又无缓存），仍会保守地把当天花费显示为 `—`，并在响应的 `uncoveredHolidayYears` 中列出；这是数据真实缺失时的保护，不是 2027 这种情况的替代方案。
-
-这是**估算**：官方调价、赠送额度、折扣、计费取整等都可能让实际扣费不同。花费显示 `—` 表示当日有未收录模型或缺少对应年份节假日数据，不能据此认为花费为零。官方调价后请更新 [pricing.js](pricing.js)；节假日数据由 `holidays.js` 自动刷新，也可手工修改其中的内置基线。
-
-## 隐私边界
-
-- 不使用额外账号，不读取或保存 DSH 的登录密钥；不包含遥测或统计 SDK。除节假日数据刷新外不发起网络请求；刷新会向 `raw.githubusercontent.com` / `cdn.jsdelivr.net` 请求公开的 holiday-cn JSON，不携带账号、会话或本机数据。
-- 用量统计在 DSH Host 本机完成，只读取 Token 计数、时间和模型等元数据；不把对话正文发送到其他服务，也不存入余额周期记录。
-- `localStorage` 只保存本插件周期所需的余额基线和上限；浏览器开发者工具中可查看或清除。
-- 点击充值链接会在浏览器打开 DeepSeek 官方平台，之后的登录与支付流程由官方站点负责，与本插件无关。
+- DeepSeek 账户余额来自 DSH 已登录的 DeepSeek 官方账号；用量来自本机 DSH 会话日志，只统计 provider 为 `deepseek*` 的记录，不读取对话正文。
+- OpenCode Go 模式读取 DSH 凭据 `OPENCODE_GO_API_KEY`，仅进入该模式且有密钥时请求 OpenCode Go 用量接口。
+- Qoder 模式读取本机对应地区 Qoder CLI 登录账户的 Credits。
+- 节假日数据从 [holiday-cn](https://github.com/NateScarlet/holiday-cn) 的 GitHub raw / jsDelivr JSON 获取，缓存写入 `~/.dsh/cache/dsh-meter-holidays.json`；存在 `DSH_PROFILE_DIR` 时写入该 profile 的 `cache/` 目录。
+- 插件不使用遥测，不发送对话内容；余额周期记录保存在浏览器 `localStorage`。
 
 ## 安装
 
-环境：DSH Desktop `0.4.0-rc.1` 或同一 `0.4.x` 兼容版本系列（见 `package.json` 的 `engines.dsh`）。目前只在 **Windows Desktop** 上实际验证。
+要求 DSH Desktop `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`），开发与测试使用 Node.js 24。
+
+从 Releases 下载所选版本源码并解压，在 DSH 的插件页面选择包含 `package.json` 的目录，启用后重启 DSH。使用期间保留该目录。
+
+OpenCode Go 的订阅额度需要在 DSH 设置 → 模型中为 `opencode-go` 保存 API 密钥。Qoder 需要安装对应地区的官方 CLI、登录账号并安装 SDK，命令见[使用说明](使用说明.md)。
+
+## 开发与验证
 
 ```powershell
-git clone https://github.com/Qian-CH/DSH_Meter.git
-```
-
-1. 打开 DSH 的 **插件** 页面，点击 **添加插件**。
-2. 选择刚克隆下来的 `DSH_Meter` 文件夹（本地目录安装）。
-3. 在已安装列表启用 **DSH_Meter**。插件没有构建步骤，也没有 npm 运行时依赖。
-4. 已登录时，侧栏账号行上方应出现双环信息栏；未登录时插件不显示余额或用量。
-
-本地目录安装会链接该文件夹，请不要在安装期间删除或移动它。升级时 `git pull` 后重新加载/重启 DSH 即可。禁用开关在 DSH 插件页；停用后不再显示或轮询，不修改 DSH 安装文件。
-
-## 自定义
-
-没有单独的设置页面，以下常量可直接修改后重载 DSH：
-
-- **余额预警**：[client.js](client.js) 顶部 `BALANCE_POLICY`。金额阈值用字符串以保留十进制精度。
-- **单价**：[pricing.js](pricing.js) 的 `PRICING_INFO`、`MODEL_PRICES`。收录新模型时保持字段 `peak` / `offPeak` 及 `cacheHit` / `cacheMiss` / `output`。
-- **节假日**：正常无需修改；[holidays.js](holidays.js) 的 `BUNDLED_HOLIDAYS` 是离线基线，`HOLIDAY_DATA_SOURCES` 控制在线源，Host 会自动刷新当前和下一年份并缓存成功结果。
-- **刷新频率**：[client.js](client.js) 中余额默认 30 秒、今日用量 5 秒轮询一次；页面重新可见或获得焦点时会主动刷新。打开详情时，相对同步时间每 15 秒刷新。
-
-## 兼容性与已知限制
-
-- 兼容性验证：DSH Desktop `0.4.0-rc.1`（Windows）下可正常加载。中文与英文界面、浅色主题、侧栏收起窄轨、展开浮层、校准与刷新交互的原始验证环境为 DSH Desktop `0.3.0-rc.4`。
-- 插件依赖 DSH 宿主提供的 `sidebar.footer.action` 插槽、账号远程接口和本地会话查询 API。它们不是稳定的跨版本公共协议；新的 DSH 版本可能需要适配。`engines.dsh` 只声明包兼容范围，不等于逐版本实测。
-- CI 的自动化测试矩阵覆盖 Ubuntu、Windows、macOS（Node.js 24），包含节假日、Host 路由、客户端网络中断/账户切换/可见性与焦点唤醒/超时测试；`stability.yml` 每周在 Windows 和 macOS 运行 10 分钟的 Host 内存/CPU 监测。macOS 上的 DSH Desktop 界面仍未人工逐项验证，其他 DSH 版本、深色主题以及完整键盘/读屏路径也没有逐项回归。欢迎通过 Issue 反馈。
-- 今日花费是官方标价估算而非账单；只覆盖本机持久化的 DeepSeek provider 用量，其他 provider 不计入。
-- 余额与账号信息依赖 DSH 当前登录的 DeepSeek 官方账号（`ctx.remote.account`），用量只统计 provider 名以 `deepseek` 开头的本地记录。因此只使用非 DeepSeek 官方 API 套餐/第三方 provider 时，插件不能读取其余额，也不会把它们的用量计入；若同时登录了 DeepSeek 官方账号，插件只显示官方账号余额和 `deepseek*` 路由的用量。第三方套餐即使提供 OpenAI 兼容接口，也不在 DSH 的官方余额接口范围内。
-- 余额周期靠余额快照推断，无法验证订单或退款，见上文盲区说明。
-- 插件自带完整简体中文和英文界面文案；另有六个语言的部分翻译，未翻译项会回退英文。
-
-## 项目结构与验证
-
-```text
-DSH_Meter/
-├── client.js          # 浏览器端：双环 UI、余额策略、周期状态机、刷新
-├── index.js           # Host 端：增量读取会话日志，聚合当日用量与费用
-├── pricing.js         # 官方单价与峰谷时段
-├── holidays.js        # 动态节假日日历：2026/2027 基线、在线刷新与缓存
-├── cordis.patch.yml   # DSH bundle 挂载声明
-├── locale/            # 插件列表的英文/中文标题与说明
-├── icon.svg           # 原创钱包图标
-├── test/              # Node 内置测试
-├── scripts/           # 长时内存/CPU 稳定性监测脚本
-├── .github/workflows/ # 多系统测试与定时稳定性监测
-└── package.json
-```
-
-在仓库根目录运行（Node.js 24）：
-
-```powershell
-npm run check   # 对 Host 与浏览器脚本做语法检查
-npm test        # 定价、节假日、Host 路由、客户端生命周期与包元数据的无依赖测试
+npm run check
+npm test
 npm run monitor:stability -- --sessions 1000 --events 40 --duration 600 --interval 5 --warmup 2
 ```
 
-CI 工作流会在每次 push 和 pull request 时在 Ubuntu/Windows/macOS 上执行检查、单元测试和短时监测冒烟；定时工作流在 Windows 和 macOS 上执行 10 分钟的长时资源监测。自动测试覆盖纯函数、包结构、节假日刷新/回退/缓存、Host 路由缓存/超时、客户端网络中断恢复、账户切换、可见性/焦点唤醒与客户端超时；宿主 UI 渲染仍需在 DSH 中人工查看。
+`npm test` 运行 55 项测试。CI 在 Ubuntu、Windows、macOS 上运行检查、测试与短时监测，并每周在 Windows、macOS 上运行长时内存/CPU 监测。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 Qian-CH。图标、文档和代码均随本仓库以 MIT 许可提供。
+[MIT](LICENSE) © 2026 Qian-CH。图标授权见 [NOTICE.md](NOTICE.md)。
