@@ -1,4 +1,4 @@
-# Three-mode 1.1.0-rc5
+# Three-mode 1.1.0-rc6
 See [Preview instructions](使用说明.md) for OpenCode Go and Qoder. The historical DeepSeek guide below describes the old release.
 
 # DSH_Meter · a compact usage bar for DSH
