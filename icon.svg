@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
-  <title>DSH Meter</title>
+  <title>dsh-meter</title>
   <defs>
     <linearGradient id="dshm-face" x1="6" y1="1" x2="29" y2="35" gradientUnits="userSpaceOnUse">
       <stop stop-color="#24395D"/>

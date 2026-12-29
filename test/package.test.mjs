@@ -52,7 +52,7 @@ test('runtime, metadata, and distribution files declared by the manifest exist',
 test('plugin-list metadata is present in both supplied locales', async () => {
   for (const locale of ['en', 'zh']) {
     const metadata = JSON.parse(await read(`locale/${locale}.json`)).meta;
-    assert.equal(metadata.title, 'DSH_Meter');
+    assert.equal(metadata.title, 'dsh-meter');
     assert.equal(typeof metadata.description, 'string');
     assert.ok(metadata.description.length > 0);
   }

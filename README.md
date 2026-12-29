@@ -1,10 +1,10 @@
-# DSH_Meter
+# dsh-meter
 
-<p align="center"><img src="icon.svg" width="76" height="76" alt="DSH_Meter 图标"></p>
+<p align="center"><img src="icon.svg" width="76" height="76" alt="dsh-meter 图标"></p>
 
 <p align="center">在 DeepSeek Harness 侧栏显示账户余额、订阅额度与今日用量。</p>
 
-<p align="center"><img src="assets/screenshots/deepseek-expanded.png" alt="DSH_Meter DeepSeek 模式展开界面" width="760"></p>
+<p align="center"><img src="assets/screenshots/deepseek-expanded.png" alt="dsh-meter DeepSeek 模式展开界面" width="760"></p>
 
 <p align="center"><a href="README.en.md">English</a> · 简体中文</p>
 

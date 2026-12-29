@@ -4,7 +4,7 @@ import { goEndpoint } from './opencode.js';
 const OFFICIAL_DS = new Set(['deepseek','deepseek-account','deepseek-official']);
 import { quotaEndpoint } from './qoder.js';
 /**
- * Host half of DSH_Meter, a compact usage bar for the DSH sidebar.
+ * Host half of dsh-meter, a compact usage bar for the DSH sidebar.
  * Aggregates today's provider-reported usage from persisted DSH sessions and
  * estimates cost per request with the official DeepSeek price table and peak hours.
  */

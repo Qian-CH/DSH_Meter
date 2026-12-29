@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stability monitor for the DSH_Meter Host plugin.
+ * Stability monitor for the dsh-meter Host plugin.
  * Runs the real Host plugin code against a synthetic session corpus and records
  * real process memory/CPU usage while polling the usage route.
  */

@@ -1,10 +1,10 @@
-# DSH_Meter
+# dsh-meter
 
-<p align="center"><img src="icon.svg" width="76" height="76" alt="DSH_Meter icon"></p>
+<p align="center"><img src="icon.svg" width="76" height="76" alt="dsh-meter icon"></p>
 
 <p align="center">Account balance, subscription limits, and today's usage in the DeepSeek Harness sidebar.</p>
 
-<p align="center"><img src="assets/screenshots/deepseek-expanded.png" alt="DSH_Meter DeepSeek mode expanded view" width="760"></p>
+<p align="center"><img src="assets/screenshots/deepseek-expanded.png" alt="dsh-meter DeepSeek mode expanded view" width="760"></p>
 
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
@@ -41,7 +41,7 @@ Both versions use the same plugin ID `@local/dsh-meter`; load one at a time in D
 
 Requires DSH Desktop `0.4.0-rc.1` (`engines.dsh: ^0.4.0-rc.1`); development and tests use Node.js 24.
 
-Download and extract the chosen release, select its folder containing `package.json` from DSH's Plugins page, enable DSH_Meter, and restart DSH. Keep the folder in place while installed.
+Download and extract the chosen release, select its folder containing `package.json` from DSH's Plugins page, enable dsh-meter, and restart DSH. Keep the folder in place while installed.
 
 For OpenCode Go subscription quota, save the `opencode-go` API key in DSH Settings → Models. Qoder requires the official CLI for your region, a signed-in account, and the SDK; commands are in the [usage instructions](使用说明.md).
 
