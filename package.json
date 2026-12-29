@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-meter",
-  "version": "1.1.0-rc6",
+  "version": "1.1.0-rc8",
   "private": true,
   "description": "DeepSeek, Qoder and OpenCode Go usage meters for DSH",
   "license": "MIT",
@@ -23,7 +23,7 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "node --check index.js && node --check pricing.js && node --check holidays.js && node --check client.js && node --check scripts/stability-monitor.mjs && node --check qoder.js && node --check opencode.js",
+    "check": "node --check index.js && node --check pricing.js && node --check holidays.js && node --check client.js && node --check scripts/stability-monitor.mjs && node --check qoder.js && node --check opencode.js && node --check supplement.js && node --check official.js",
     "test": "node --test",
     "monitor:stability": "node scripts/stability-monitor.mjs"
   },
@@ -47,7 +47,9 @@
     "qoder.js",
     "NOTICE.md",
     "使用说明.md",
-    "opencode.js"
+    "opencode.js",
+    "supplement.js",
+    "official.js"
   ],
   "engines": {
     "dsh": "^0.4.0-rc.1"

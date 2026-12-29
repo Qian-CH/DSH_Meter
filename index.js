@@ -1,3 +1,5 @@
+import { officialEndpoint } from './official.js';
+import { auxiliaryLedger, trashReader } from './supplement.js';
 import { goEndpoint } from './opencode.js';
 const OFFICIAL_DS = new Set(['deepseek','deepseek-account','deepseek-official']);
 import { quotaEndpoint } from './qoder.js';
@@ -77,21 +79,26 @@ export function apply(ctx, options = {}) {
       };
     }, 'dsh-meter: holiday schedule refresh');
   }
-  let computing;
-  const compute = () => {
-    if (computing !== undefined) return computing;
-    computing = aggregate(ctx, sessionCache, calendar, {
+  const auxiliary = typeof ctx.on === 'function' && options.observeAuxiliary !== false
+    ? auxiliaryLedger(ctx, OFFICIAL_DS, options.ledgerDir) : null;
+  const trash = trashReader(extractUsageEntries, options.trashDir);
+  const computing = new Map();
+  const compute = (includeTrash) => {
+    if (computing.has(includeTrash)) return computing.get(includeTrash);
+    const task = aggregate(ctx, sessionCache, calendar, {
+      auxiliary, trash: includeTrash ? trash : null,
       timeoutMs: usageTimeoutMs,
       recheckIntervalMs: sessionRecheckIntervalMs,
-    }).finally(() => { computing = undefined; });
-    return computing;
+    }).finally(() => computing.delete(includeTrash));
+    computing.set(includeTrash,task);
+    return task;
   };
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: USAGE_PATH,
     resource: async (request) => {
       try {
-        const { other, ...value } = await compute();
+        const { other, ...value } = await compute(request?.headers?.get('x-dsh-meter-trash') === 'include');
         if (request?.headers?.get('x-dsh-meter-go') === 'local') {
           const custom = request.headers.get('x-dsh-meter-provider');
           const ids = new Set(['opencode-go','opencode_go']);
@@ -117,6 +124,12 @@ export function apply(ctx, options = {}) {
     },
   }), 'dsh-meter: daily usage route');
   ctx.effect(() => {
+    const endpoint=officialEndpoint(ctx);
+    const off=ctx.on?.('deepseek-account/signed-out',endpoint.reset);
+    const unregister=ctx.webServer.register({kind:'exact',path:'/api/dsh-meter/official',auth:'required',resource:endpoint.resource});
+    return () => {endpoint.stop();off?.();unregister();};
+  }, 'dsh-meter: official usage');
+  ctx.effect(() => {
     const endpoint = quotaEndpoint();
     const unregister = ctx.webServer.register({ kind: 'exact', path: '/api/dsh-meter/qoder',
       auth: 'required', resource: endpoint.resource });
@@ -141,7 +154,7 @@ export function beijingDayWindow(now) {
 
 /**
  * Aggregate provider-reported assistant usage for today's Beijing calendar day.
- * Reads only token counts and route/model metadata; conversation content is never returned.
+ * Counts model usage and successful tool operations. Conversation content is never returned.
  * Fork-inherited prefix events are skipped and the persisted event sequence identifies each request,
  * so multi-tab reads, reconnects and repeated polls cannot double count.
  * Complete logs are re-read only when a session's lightweight observation signature
@@ -171,36 +184,58 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
     const seen = new Set();
     let costYuan = 0;
     let requests = 0;
-    for (const record of records) {
+    const coverage = { trashEnabled: !!options.trash, trashRequests:0, compactions:0,
+      auxiliary:0, autoReview:0, searches:0, fetches:0, unreadable:0, observer:!!options.auxiliary };
+    const extras=[];
+    if (options.trash) {
+      const archived=await raceWithAbort(options.trash(new Set(records.map(r=>r.header.id)),now,signal),signal);
+      if(archived.failed) coverage.unreadable++;
+      for(const r of archived.rows) extras.push({id:r.id,items:r.entries,trash:true});
+    }
+    if (options.auxiliary) {
+      const aux=await raceWithAbort(options.auxiliary(now),signal);
+      if(aux.failed)coverage.unreadable++;
+      const events=aux.entries.map((row,seq)=>({type:'assistant/message',seq,time:row.time,
+        data:{usage:row.usage,source:row}}));
+      const items=extractUsageEntries({events},now);
+      for(const item of items)item.purpose=aux.entries[item.seq].purpose;
+      extras.push({id:'@meter/aux',items});
+    }
+    for (const record of [...records,...extras]) {
       if (signal.aborted) throw usageTimeoutError();
-      const sessionId = record.header.id;
-      activeIds.add(sessionId);
-      const cached = sessionCache.get(sessionId);
-      const isCold = record.live === false;
-      const needsCheck = cached === undefined
-        || !isCold
-        || now - cached.checkedAt >= recheckIntervalMs;
+      const sessionId = record.header?.id ?? record.id;
       let entries;
-      if (!needsCheck) {
-        entries = cached.entries;
-      } else {
-        const signature = await sessionSignature(ctx, sessionId, signal);
-        if (signature !== undefined && cached?.signature === signature) {
-          cached.checkedAt = now;
+      if (!record.header) entries=record.items;
+      else {
+        activeIds.add(sessionId);
+        const cached = sessionCache.get(sessionId);
+        const isCold = record.live === false;
+        const needsCheck = cached === undefined
+          || !isCold
+          || now - cached.checkedAt >= recheckIntervalMs;
+        if (!needsCheck) {
           entries = cached.entries;
         } else {
-          let snapshot;
-          try { snapshot = await raceWithAbort(ctx.sessionQuery.readSession(sessionId), signal); }
-          catch (error) {
-            if (signal.aborted) throw usageTimeoutError();
-            continue;
+          const signature = await sessionSignature(ctx, sessionId, signal);
+          if (signature !== undefined && cached?.signature === signature) {
+            cached.checkedAt = now;
+            entries = cached.entries;
+          } else {
+            let snapshot;
+            try { snapshot = await raceWithAbort(ctx.sessionQuery.readSession(sessionId), signal); }
+            catch (error) {
+              if (signal.aborted) throw usageTimeoutError();
+              coverage.unreadable++;
+              continue;
+            }
+            entries = extractUsageEntries(snapshot, now);
+            if (signature === undefined) sessionCache.delete(sessionId);
+            else sessionCache.set(sessionId, { signature, entries, checkedAt: now });
           }
-          entries = extractUsageEntries(snapshot, now);
-          if (signature === undefined) sessionCache.delete(sessionId);
-          else sessionCache.set(sessionId, { signature, entries, checkedAt: now });
         }
       }
       for (const entry of entries) {
+        if (record.trash && !OFFICIAL_DS.has(entry.provider)) continue;
         if (entry.time < dayStart || entry.time >= dayEnd) continue;
         const key = `${sessionId}:${entry.seq}`;
         if (seen.has(key)) continue;
@@ -214,6 +249,13 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
           other.set(entry.provider,row);
           continue;
         }
+        if (entry.tool) {
+          coverage[entry.tool]+=entry.units;
+          continue;
+        }
+        if (entry.compaction) coverage.compactions++;
+        if (entry.purpose) {coverage.auxiliary++;if(entry.purpose==='auto-review') coverage.autoReview++;}
+        if (record.trash) coverage.trashRequests++;
         requests += 1;
         tokens.uncachedInput += entry.counts.uncachedInput;
         tokens.cacheRead += entry.counts.cacheRead;
@@ -248,9 +290,11 @@ async function aggregate(ctx, sessionCache, calendar, options = {}) {
     for (const sessionId of sessionCache.keys()) {
       if (!activeIds.has(sessionId)) sessionCache.delete(sessionId);
     }
+    coverage.toolCostYuan = (coverage.searches + coverage.fetches) * 5 / 1000;
+    costYuan += coverage.toolCostYuan;
     const priced = unpricedModels.size === 0 && uncoveredYears.size === 0;
     return {
-      other,
+      other, coverage,
       dayStart,
       dayEnd,
       generatedAt: now,
@@ -345,9 +389,37 @@ function extractUsageEntries(snapshot, now) {
   const entries = [];
   const inherited = Number.isFinite(snapshot.inheritedEventCount) ? snapshot.inheritedEventCount : 0;
   const keepFrom = now - CACHE_RETENTION_MS;
+  const calls=new Map();
+  let providerForTurn=null;
   for (let i = inherited; i < snapshot.events.length; i++) {
     const event = snapshot.events[i];
-    if (event.type !== 'assistant/message' || typeof event.time !== 'number') continue;
+    if (!Number.isFinite(event.time)) continue;
+    const d=event.data;
+    if (event.type==='tool/call' && providerForTurn && d?.callId && (d.name==='web_search'||d.name==='web_fetch')) {
+      const search=d.name==='web_search';
+      let units=1;
+      if(search){
+        try {
+          const args=typeof d.arguments==='string'?JSON.parse(d.arguments):d.arguments;
+          if(!Array.isArray(args?.queries))continue;
+          units=args.queries.length;
+        } catch {continue;}
+      }
+      calls.set(d.callId,{tool:search?'searches':'fetches',units,provider:providerForTurn});
+      continue;
+    }
+    if(event.type==='tool/result'){
+      const id=d?.message?.source?.callId, call=calls.get(id);
+      calls.delete(id);
+      if(!call || d.error || d.message.isError || !d.meta)continue;
+      if(call.tool==='searches' ? !d.meta.sources?.length : !(d.meta.statusCode>=200 && d.meta.statusCode<300)) continue;
+      entries.push({...call,seq:event.seq,time:event.time});
+      continue;
+    }
+    const compaction=event.type==='compaction/summary';
+    if(!compaction && event.type!=='assistant/message')continue;
+    const origin=compaction?d:d?.message?.source??d?.source;
+    if(!compaction)providerForTurn=OFFICIAL_DS.has(origin?.provider)?origin.provider:null;
     if (event.time < keepFrom) continue;
     const usage = event.data?.usage;
     if (usage === undefined || usage === null) continue;
@@ -361,12 +433,13 @@ function extractUsageEntries(snapshot, now) {
     const inputTotal = counts.uncachedInput + counts.cacheRead + counts.cacheWrite;
     const total = inputTotal + counts.output;
     if (total === 0) continue;
-    const source = event.data?.message?.source ?? event.data?.source;
+    const source = origin;
     const model = typeof source?.model === 'string' && source.model.length > 0 ? source.model : 'unknown';
     const provider = typeof source?.provider === 'string' ? source.provider : '';
     // Never infer a billing source from a model name or a broad prefix.
     if (!provider) continue;
-    entries.push({ provider, seq: event.seq, time: event.time, model, counts, inputTotal, total });
+    if(compaction && !OFFICIAL_DS.has(provider))continue;
+    entries.push({ compaction, provider, seq: event.seq, time: event.time, model, counts, inputTotal, total });
   }
   return entries;
 }

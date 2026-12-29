@@ -84,7 +84,7 @@ function createHarness(initialSessions, { observe = true, sessionRecheckInterval
   const applyOptions = { enableHolidayRefresh: false };
   if (sessionRecheckIntervalMs !== undefined) applyOptions.sessionRecheckIntervalMs = sessionRecheckIntervalMs;
   apply(ctx, applyOptions);
-  assert.deepEqual(routes.map(r=>r.path), ['/api/dsh-meter/usage','/api/dsh-meter/qoder','/api/dsh-meter/opencode-go']);
+  assert.deepEqual(routes.map(r=>r.path), ['/api/dsh-meter/usage','/api/dsh-meter/official','/api/dsh-meter/qoder','/api/dsh-meter/opencode-go']);
   const usage = async (headers) => {
     const response = await routes[0].resource(new Request('http://localhost/api/dsh-meter/usage',{headers}));
     return { status: response.status, body: await response.json() };
@@ -337,5 +337,27 @@ test('multi-model Go daily total contains the DeepSeek subtotal without pricing'
     const go=(await h.usage({'x-dsh-meter-go':'local'})).body;
     assert.equal(go.tokens,54);assert.equal(go.deepseekTokens,36);
     assert.equal((await h.usage()).body.requests,0);
+  });
+});
+
+test('summaries, successful multi-query searches and fetches are included only for official DeepSeek',async()=>{
+  const events=[usageEvent(1,NOW)];
+  events.push({type:'compaction/summary',seq:2,time:NOW,data:{provider:'deepseek',model:'deepseek-flash',usage:{inputTokens:20}}});
+  function tool(name,error=false) {
+    const callId='call-'+events.length;
+    events.push({type:'tool/call',time:NOW,seq:events.length+1,data:{name,callId,arguments:'{"queries":["a","b"]}'}});
+    events.push({type:'tool/result',time:NOW,seq:events.length+1,data:{message:{source:{callId},isError:error},meta:{sources:[{}],statusCode:200}}});
+  }
+  tool('web_search');tool('web_fetch');tool('web_search',true);tool('web_fetch',true);
+  events.push(usageEvent(11,NOW,{provider:'opencode-go'}));tool('web_search');
+  await withNow(NOW,async()=>{
+    const {body}=await createHarness({s:{events}}).usage();
+    assert.equal(body.requests,2);
+    assert.equal(body.tokens.total,38);
+    assert.equal(body.coverage.compactions,1);
+    assert.equal(body.coverage.searches,2);
+    assert.equal(body.coverage.fetches,1);
+    assert.equal(body.coverage.toolCostYuan,0.015);
+    assert.equal(body.coverage.trashEnabled,false);
   });
 });

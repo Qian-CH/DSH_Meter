@@ -729,7 +729,12 @@ window.__ModuleLoader__.load({
           if (key === previous) return;
           previous = key;
           const detected = provider ? { target, provider, key } : null;
-          publish({ ...state, detected, proposal: target && target !== state.mode ? detected : null });
+          if (target && target !== state.mode) {
+            publish({ ...state, detected, mode: target, proposal: null });
+            onSwitch(target);
+            return;
+          }
+          publish({ ...state, detected, proposal: null });
         },
         suspend() {
           if (state.proposal?.provider) {
@@ -1285,7 +1290,7 @@ body[data-ds-dark-theme] .dsm-wrap {
         p?h(Modal,{key:'confirm',title:zh?'切换统计模式？':'Switch meter?',dismiss:cancel},
           p.provider&&h('p',null,(zh?'当前服务商 · ':'Provider · ')+p.provider),
           h('div',{className:'dsm-inline dsm-rule'},h(Brand,{mode:p.target,size:24}),h('span',{className:'dsm-title'},nameOf(p.target,zh))),
-          h('p',null,p.bind?(zh?'记住该服务商与此模式的关联，之后切换前仍会询问。':'Remember this mode for the provider. Switching still requires confirmation.'):
+          h('p',null,p.bind?(zh?'记住该服务商与此模式的关联，之后自动切换到该模式。':'Remember this mode for this provider; later changes switch automatically.'):
             (zh?'只切换用量显示，模型和计费账户保持不变。':'Only the displayed usage changes. Your model and billing account stay the same.')),
           p.target==='go' && h('p',{className:'dsm-sub'},zh?'若已配置 Go 密钥，将向 OpenCode 查询订阅用量。':'If configured, the Go key will be used to check subscription usage.'),
           h('div',{className:'dsm-actions'},h('button',{type:'button',className:'dsm-action',onClick:cancel},zh?'取消':'Cancel'),
@@ -1299,9 +1304,171 @@ body[data-ds-dark-theme] .dsm-wrap {
     }
 
 
+    // BILLING-BEGIN: parse only in the renderer. Never upload or store source rows.
+    async function parseBills(files) {
+      const limit = 16 * 1024 * 1024;
+      function check(ok) { if (!ok) throw Error('Unsupported DeepSeek export'); }
+      check(files.length > 0 && files.length <= 2 && files.every(f => f.size <= limit));
+      const decode = bytes => new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+      const parts = new Map();
+      let range, owner;
+      function add(name, bytes) {
+        const match = /^(cost|amount)-(\d{4}-\d\d-\d\d_\d{4}-\d\d-\d\d)\.csv$/i.exec(name);
+        check(match && !parts.has(match[1]) && (!range || range === match[2]));
+        range = match[2];
+        parts.set(match[1].toLowerCase(),decode(bytes));
+      }
+      if (files.length === 1) {
+        const bytes = new Uint8Array(await files[0].arrayBuffer());
+        const view = new DataView(bytes.buffer);
+        const u16 = i => view.getUint16(i,true), u32 = i => view.getUint32(i,true);
+        let end = bytes.length - 22;
+        while (end >= Math.max(0,bytes.length-65557) && u32(end)!==0x06054b50) end--;
+        check(end>=0 && u32(end)===0x06054b50 && u16(end+10)===2);
+        let i = u32(end+16);
+        for (let n=0; n<2; n++) {
+          check(u32(i)===0x02014b50 && !(u16(i+8)&1));
+          const method=u16(i+10), packed=u32(i+20), size=u32(i+24), local=u32(i+42);
+          check((method===0||method===8) && size<=limit && u32(local)===0x04034b50);
+          const name=decode(bytes.subarray(i+46,i+46+u16(i+28)));
+          const start=local+30+u16(local+26)+u16(local+28);
+          check(start+packed<=i);
+          let data=bytes.subarray(start,start+packed);
+          if (method===8) {
+            const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+            data=new Uint8Array(size);
+            let offset=0;
+            for (;;) {
+              const {done,value}=await reader.read();
+              if (done) break;
+              if (offset+value.length>size) { await reader.cancel(); check(false); }
+              data.set(value,offset); offset+=value.length;
+            }
+            check(offset===size);
+          }
+          check(data.length===size);
+          let crc=0xffffffff;
+          for (const byte of data) {
+            crc^=byte;
+            for(let bit=0;bit<8;bit++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+          }
+          check((~crc>>>0)===u32(i+16));
+          add(name,data);
+          i+=46+u16(i+28)+u16(i+30)+u16(i+32);
+        }
+      } else {
+        for(const file of files) add(file.name,new Uint8Array(await file.arrayBuffer()));
+      }
+      const days=new Map();
+      function consume(kind, row) {
+        check(row.user_id && (!owner || owner===row.user_id));
+        owner=row.user_id;
+        check(/(Z|[+-]\d\d:\d\d)$/.test(row.start_time_iso));
+        const date=new Date(Date.parse(row.start_time_iso)+28800000).toISOString().slice(0,10);
+        check(date>=range.slice(0,10) && date<=range.slice(11));
+        const day=days.get(date)||{date,requests:0,input:0,output:0,cost:0,tools:0,searches:0,fetches:0};
+        days.set(date,day);
+        if (kind==='cost') {
+          check(row.currency==='CNY' && /^\d+(\.\d+)?$/.test(row.cost));
+          const units=Math.round(Number(row.cost)*1e10);
+          day.cost+=units;
+          check(Number.isSafeInteger(day.cost));
+          if (/^(server-)?tool-(search|fetch)$/.test(row.name)) day.tools+=units;
+          day.hasCost=true;
+        } else {
+          const units=Number(row.amount);
+          check(/^\d+$/.test(row.amount) && Number.isSafeInteger(units));
+          const field=({request_count:'requests',input_cache_hit_tokens:'input',
+            input_cache_miss_tokens:'input',output_tokens:'output',
+            function_call:/^(server-)?tool-search$/.test(row.name)?'searches':/^(server-)?tool-fetch$/.test(row.name)?'fetches':null})[row.type];
+          check(typeof field==='string');
+          day[field]+=units;
+          check(Number.isSafeInteger(day[field]));
+          day.hasAmount=true;
+        }
+      }
+      for(const kind of ['cost','amount']) {
+        const s=parts.get(kind);
+        check(s);
+        let header, row=[], field='', quoted=false;
+        for(let i=0;i<=s.length;i++) {
+          const c=s[i]??'\n';
+          if (c==='"') {
+            if (quoted && s[i+1]==='"') {field+='"';i++;}
+            else quoted=!quoted;
+          } else if (!quoted && (c===','||c==='\n'||c==='\r')) {
+            row.push(field);field='';
+            check(row.length<=80);
+            if (c===',') continue;
+            if (row.length>1 || row[0]) {
+              if (!header) header=row;
+              else {
+                check(row.length===header.length);
+                consume(kind,Object.fromEntries(header.map((key,j)=>[key,row[j]])));
+              }
+            }
+            row=[];
+          } else field+=c;
+        }
+        check(!quoted);
+      }
+      check(days.size>0);
+      return [...days.values()].sort((a,b)=>b.date.localeCompare(a.date)).map(d=>{
+        check(d.hasCost && d.hasAmount);
+        return {date:d.date,requests:d.requests,costYuan:d.cost/1e10,
+          tokens:{input:d.input,output:d.output,total:d.input+d.output},
+          coverage:{searches:d.searches,fetches:d.fetches,toolCostYuan:d.tools/1e10}};
+      });
+    }
+    // BILLING-END
+
+    function includeTrash() {
+      try { return localStorage.getItem('dsh.usageBar.trash.v1')==='yes'; } catch {return false;}
+    }
+
     function UsageBar({ menu, zh, t, useBalance, useUsage, wake, refreshNow, calibrateLimit, followTopUp, wide = true }) {
       const state = useBalance(value => value);
-      const usage = useUsage(value => value);
+      const local = useUsage(value => value);
+      const owner = state.status === 'ready' ? JSON.stringify([state.accountId,state.generation]) : null;
+      const [bill,setBill] = React.useState(null);
+      const [importState,setImportState] = React.useState('');
+      const [trash,setTrash] = React.useState(includeTrash);
+      const picker = React.useRef(null);
+      const attempt = React.useRef(0);
+      React.useEffect(()=>{
+        setBill(null);setImportState('');
+        return ()=>{attempt.current++;};
+      },[owner]);
+      const report = owner && bill?.owner===owner ? bill.days[bill.index] : null;
+      const usage = report ? {...report,status:'ready'} : local;
+      const official = usage.official === true;
+      const estimated = !report && !official;
+      const syncFailed = usage.status==='unavailable' || ['login','denied','scope','origin','format','currency','platform'].includes(usage.syncError);
+      const coverage = usage.coverage;
+      const tokenTitle = report ? report.date.slice(5)+' Token' : t('todayToken');
+      const importFiles = async event => {
+        const files=Array.from(event.target.files||[]);
+        event.target.value='';
+        if (!files.length) return;
+        const seq=++attempt.current;
+        setImportState('busy');
+        try {
+          const days=await parseBills(files);
+          if (seq!==attempt.current) return;
+          setBill({owner,days,index:0});
+          setImportState('');
+        } catch {
+          if (seq===attempt.current) setImportState('error');
+        }
+      };
+      const toggleTrash = event => {
+        const checked=event.target.checked;
+        try {localStorage.setItem('dsh.usageBar.trash.v1',checked?'yes':'no');} catch {return;}
+        setTrash(checked);
+        void refreshNow();
+      };
+      const detail = (title,value)=>h('div',{className:'dsm-between'},h('span',null,title),h('strong',null,value));
+
       const [open, setOpen] = React.useState(false);
       const [busy, setBusy] = React.useState(false);
       const [calibrating, setCalibrating] = React.useState(false);
@@ -1350,21 +1517,28 @@ body[data-ds-dark-theme] .dsm-wrap {
       const tokenFull = usageReady ? fullInteger(totalTokens) : '—';
       const inputCompact = usageReady ? compactTokens(inputTokens) : '—';
       const outputCompact = usageReady ? compactTokens(outputTokens) : '—';
-      const spend = usageReady ? formatEstimatedCost(usage.costYuan) : '—';
+      const spend = report ? '¥'+report.costYuan.toFixed(6) : official ? '¥'+usage.costYuan.toFixed(2) : usageReady ? formatEstimatedCost(usage.costYuan) : '—';
       const balanceStale = balanceReady && state.stale === true;
       const usageStale = usageReady && usage.stale === true;
       const stale = balanceStale || usageStale || (!balanceReady && state.status === 'unavailable') || (!usageReady && usage.status === 'unavailable');
-      const lastSynced = Math.max(balanceReady ? state.syncedAt || 0 : 0, usageReady ? usage.generatedAt || 0 : 0);
+      const lastSynced = usageReady && !report ? usage.generatedAt : state.syncedAt || 0;
       let syncText = relativeSync(t, lastSynced, Date.now());
-      if (stale && lastSynced > 0) syncText = t('stalePrefix') + syncText;
-      const label = t('accountBalance') + ' ' + amount + '，' + t('todayToken') + ' ' + (usageReady ? tokenFull : '—');
+      const delayed = stale || (official && Date.now()-lastSynced>330000);
+      if (delayed && lastSynced > 0) syncText = t('stalePrefix') + syncText;
+      if (report) syncText=zh?'账单快照':'Snapshot';
+      else if (official) syncText=(zh?'官方同步 · ':'Official · ')+syncText;
+      else if (usage.status==='loading') syncText=zh?'正在同步':'Syncing';
+      else if (syncFailed) syncText=usageReady?(zh?'同步失败 · 本机估算':'Sync failed · Estimate'):(zh?'同步失败':'Sync failed');
+      else syncText=(zh?'本机估算 · ':'Local · ')+syncText;
+      const indicator=syncFailed?'var(--red)':official&&!delayed?'var(--green)':'#E6AB18';
+      const label = t('accountBalance') + ' ' + amount + '，' + (report ? (zh?'账单快照 ':'Snapshot ') : '') + tokenTitle + ' ' + (usageReady ? tokenFull : '—');
 
       const manualRefresh = () => {
         if (busy) return;
         setBusy(true);
-        Promise.resolve(refreshNow()).catch(() => {}).then(() => { setBusy(false); });
+        Promise.resolve(refreshNow(true)).catch(() => {}).then(() => { setBusy(false); });
       };
-      const toggle = () => { setOpen(value => { if (value) setCalibrating(false); return !value; }); };
+      const toggle = () => { if (!open) wake(); setOpen(value => { if (value) setCalibrating(false); return !value; }); };
 
       const ring = h(TokenRing, { inputRatio, outputRatio, active: activeRing });
       const balanceRing = h(BalanceRing, { ratio: bs.ratio, tone: bs.tone, zero: balanceZero });
@@ -1376,7 +1550,7 @@ body[data-ds-dark-theme] .dsm-wrap {
         wide ? balanceRing : h(Brand,{mode:'ds',size:22}),
         wide && h('span', { className: 'dsh-ub-amount' }, amount),
         wide && ring,
-        wide && h('span', { className: 'dsh-ub-token' }, tokenCompact),
+        wide && h('span', { className: 'dsh-ub-token' }, report ? tokenCompact+'*' : tokenCompact),
         wide && h(ChevronUp),
       );
 
@@ -1423,44 +1597,40 @@ body[data-ds-dark-theme] .dsm-wrap {
                 h('span',{className:'dsm-go-left','data-field':'remaining'},bs.percent===null?'—':bs.percent+'%'))),
               h('td',{'data-field':'balance',className:'dsm-money'},amount)),
             h('tr',null,h('th',{scope:'row',colSpan:2},t('limit')),h('td',{'data-field':'limit',className:'dsm-money'},limitText)),
-            h('tr',null,h('th',{scope:'row',colSpan:2},t('todaySpend')),h('td',{'data-field':'spend',className:'dsm-money'},spend)))),
+            h('tr',null,h('th',{scope:'row',colSpan:2},report ? (zh?'账单快照':'Snapshot') : official ? (zh?'今日消费':'Today’s spend') : t('todaySpend')),h('td',{'data-field':'spend',title:official?'¥'+usage.costYuan.toFixed(6):spend,className:'dsm-money'},spend)))),
         bs.topUp&&h('a',{className:'dsh-ub-topup-link',href:topUpHref,target:'_blank',rel:'noopener noreferrer','aria-label':t('topUpAccessible'),onClick:()=>followTopUp()},t('topUp'),h(ArrowUpRight)),
         cycle&&cycle.pending&&h('div',{className:'dsh-ub-hint',role:'status'},t('confirming')),
         cycle&&!cycle.pending&&cycle.source==='initial'&&h('div',{className:'dsh-ub-hint'},t('provisional')),
         h('details',{className:'dsm-go-day'},
-          h('summary',null,h('span',null,t('todayToken')),h('span',{className:'dsm-go-value','data-field':'tokens'},tokenFull),h(ChevronUp)),
+          h('summary',null,h('span',null,tokenTitle),h('span',{className:'dsm-go-value','data-field':'tokens'},tokenFull),h(ChevronUp)),
           h('div',{className:'dsm-go-extra dsm-sub'},
             h('div',{className:'dsm-between'},h('span',{className:'dsh-ub-legend-item'},h('i',{className:'dsh-ub-dot','data-series':'input'}),t('input')),h('strong',null,usageReady?fullInteger(inputTokens):'—')),
-            h('div',{className:'dsm-between'},h('span',{className:'dsh-ub-legend-item'},h('i',{className:'dsh-ub-dot','data-series':'output'}),t('output')),h('strong',null,usageReady?fullInteger(outputTokens):'—')))),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            h('div',{className:'dsm-between'},h('span',{className:'dsh-ub-legend-item'},h('i',{className:'dsh-ub-dot','data-series':'output'}),t('output')),h('strong',null,usageReady?fullInteger(outputTokens):'—')),
+            usageReady && detail(zh?'模型请求':'Model requests',fullInteger(usage.requests)),
+            coverage && detail(zh?'搜索 / 抓取':'Search / fetch',coverage.searches+' / '+coverage.fetches),
+            coverage && detail(zh?'已含工具费':'Tools included',(estimated?'≈':'')+'¥'+coverage.toolCostYuan.toFixed(3)),
+            official && detail(zh?'今日消费（DSH）':'DSH total','¥'+usage.costYuan.toFixed(6)),
+            official && coverage?.otherTools>0 && detail(zh?'其他工具':'Other tools',coverage.otherTools),
+            estimated && coverage && detail(zh?'自动审查 / 其他辅助':'Review / other',coverage.observer?coverage.autoReview+' / '+(coverage.auxiliary-coverage.autoReview):'—'),
+            estimated && coverage && detail(zh?'压缩 / 回收站请求':'Summary / trash',coverage.compactions+' / '+(coverage.trashEnabled?coverage.trashRequests:'—')),
+            estimated && coverage?.unreadable>0 && h('div',{role:'status'},zh?'部分本机记录无法读取':'Some local records were unavailable'),
+            estimated && h('div',null,usage.syncError==='login'?(zh?'请检查 DeepSeek 登录状态':'Check your DeepSeek sign-in'):(zh?'官方数据暂不可用，本机估算可能漏记。':'Official data unavailable. Local usage may be incomplete.')),
+            estimated && h('label',{style:{display:'flex',gap:5,alignItems:'center'}},
+              h('input',{type:'checkbox',checked:trash,onChange:toggleTrash}),zh?'计入本机回收站会话':'Include local trash'))),
+        h('div',{className:'dsm-between dsm-sub',style:{gap:4,flexWrap:'wrap',paddingBlock:'4px'}},
+          h('input',{type:'file',hidden:true,ref:picker,multiple:true,accept:'.zip,.csv',onChange:importFiles}),
+          report ? h('select',{'aria-label':zh?'账单日期':'Bill date',style:{font:'inherit',color:'inherit',background:'var(--bg)',maxWidth:'48%'},
+              value:bill.index,onChange:e=>setBill({...bill,index:Number(e.target.value)})},
+              bill.days.map((day,i)=>h('option',{key:day.date,value:i},day.date))) :
+            h('a',{href:'https://platform.deepseek.com/usage',target:'_blank',rel:'noopener noreferrer',style:{color:'inherit'}},zh?'官方用量 ↗':'Usage ↗'),
+          report && h('button',{type:'button',className:'dsm-action',onClick:()=>{attempt.current++;setBill(null);setImportState('');}},zh?'返回今日':'Today'),
+          h('button',{type:'button',className:'dsm-action',disabled:!owner||importState==='busy',onClick:()=>picker.current?.click(),
+            title:zh?'选择官方 ZIP 或同时选择 cost 和 amount 两份 CSV，仅在本地解析':'Choose a ZIP or both cost and amount CSVs. Local only.'},
+            importState==='busy'?'…':report?(zh?'重新导入':'Import'):(zh?'导入账单 ZIP / CSV':'Import ZIP / CSV'))),
+        report && h('div',{className:'dsm-sub',role:'status'},zh?'导入快照 · 刷新不会改变此账单':'Snapshot · Refresh updates live data only'),
+        importState==='error' && h('div',{className:'dsh-ub-cal-error',role:'alert'},zh?'请选官方人民币账单 ZIP，或同次导出的 cost 和 amount 两份 CSV。':'Choose a CNY ZIP or matching cost and amount CSVs.'),
         h('div', { className: 'dsh-ub-foot' },
-          h('span', { className: 'dsh-ub-sync', 'data-stale': stale ? 'true' : 'false' }, syncText),
+          h('span', { className: 'dsh-ub-sync', 'data-stale': delayed ? 'true' : 'false',title:syncText }, h('i',{'aria-hidden':true,style:{display:'inline-block',width:7,height:7,borderRadius:'50%',marginRight:5,background:indicator}}),syncText),
           h('span', { className: 'dsh-ub-foot-actions' },
             h('button', {
               type: 'button', className: 'dsh-ub-calibrate-trigger', disabled: !canCalibrate, 'aria-expanded': calibrating,
@@ -1715,7 +1885,7 @@ body[data-ds-dark-theme] .dsm-wrap {
               publishBalance({
                 status: 'ready', wallets, bonusWallets, total,
                 topUpUrl: view?.links?.topUpUrl, syncedAt: Date.now(), stale: false,
-                accountId: knownAccountId, recharge, cycleKey: observed === null ? null : observed.cycleKey,
+                accountId: knownAccountId, generation, recharge, cycleKey: observed === null ? null : observed.cycleKey,
                 cycle: observed === null ? null : viewCycle(observed.record, observed.pending),
               });
             } catch (error) {
@@ -1729,21 +1899,34 @@ body[data-ds-dark-theme] .dsm-wrap {
           return request;
         };
 
-        const refreshUsage = () => {
+        const refreshUsage = (force=false) => {
           if (disposed || !signedIn) return Promise.resolve();
           if (usageRefreshing !== undefined) return usageRefreshing;
           const previous = usageSnapshot;
+          const today = Math.floor((Date.now()+28800000)/86400000)*86400000-28800000;
+          if(!force && previous.official && !previous.stale && previous.dayStart===today &&
+              Date.now()>=previous.generatedAt && Date.now()-previous.generatedAt<300000) return Promise.resolve();
           const generation = revision;
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), USAGE_FETCH_TIMEOUT_MS);
           const request = (async () => {
             try {
-              const response = await fetch(USAGE_PATH, {
-                method: 'GET', cache: 'no-store', credentials: 'same-origin',
-                headers: { accept: 'application/json' }, signal: controller.signal,
-              });
-              if (!response.ok) throw new Error('usage route returned ' + response.status);
-              const value = await response.json();
+              const read = async (path,headers) => {
+                const response=await fetch(path,{method:'GET',cache:'no-store',credentials:'same-origin',
+                  headers:{accept:'application/json',...headers},signal:controller.signal});
+                if(!response.ok) throw Error('Usage response unavailable');
+                return response.json();
+              };
+              let value, syncError;
+              try {
+                value=await read('/api/dsh-meter/official',{'x-dsh-meter-billing':force?'refresh':'read'});
+                if(!value?.ok || value.official!==true || !value.tokens || !Number.isFinite(value.costYuan)) {
+                  syncError=value?.error||'unavailable';
+                  value=null;
+                }
+              } catch { syncError='network'; }
+              if (disposed || generation !== revision || controller.signal.aborted) throw Error('Usage cancelled');
+              if(!value) value=await read(USAGE_PATH,includeTrash()?{'x-dsh-meter-trash':'include'}:{});
               if (disposed || generation !== revision) return;
               if (!value || value.ok !== true || !value.tokens) throw new Error('usage route returned an invalid payload');
               const tokens = {
@@ -1755,7 +1938,7 @@ body[data-ds-dark-theme] .dsm-wrap {
                 total: Number(value.tokens.total) || 0,
               };
               publishUsage({
-                status: 'ready', tokens, costYuan: typeof value.costYuan === 'number' ? value.costYuan : null,
+                status: 'ready', tokens, coverage:value.coverage, official:value.official===true, dayStart:value.dayStart, syncError, costYuan: typeof value.costYuan === 'number' ? value.costYuan : null,
                 generatedAt: Number(value.generatedAt) || Date.now(), stale: false, requests: Number(value.requests) || 0,
               });
               // A completed model request raises the persisted total: calibrate balance immediately.
@@ -1763,7 +1946,7 @@ body[data-ds-dark-theme] .dsm-wrap {
             } catch (error) {
               if (disposed || generation !== revision) return;
               console.error('[dsh-meter] daily usage read failed', error);
-              if (usageSnapshot.status === 'ready') publishUsage({ ...usageSnapshot, stale: true });
+              if (usageSnapshot.status === 'ready' && (!usageSnapshot.official || usageSnapshot.dayStart===today)) publishUsage({ ...usageSnapshot, stale: true });
               else publishUsage({ status: 'unavailable', tokens: ZERO_TOKENS, costYuan: null, generatedAt: 0 });
             } finally {
               clearTimeout(timeout);
@@ -1774,7 +1957,7 @@ body[data-ds-dark-theme] .dsm-wrap {
           return request;
         };
 
-        const refreshNow = () => Promise.all([refresh(), refreshUsage()]).then(() => undefined);
+        const refreshNow = (force=false) => Promise.all([refresh(), usageRefreshing ? usageRefreshing.then(()=>refreshUsage(force)) : refreshUsage(force)]).then(() => undefined);
         const wake = () => {
           if (disposed || !signedIn) return;
           if (balanceSnapshot.status === 'unavailable') void refresh();

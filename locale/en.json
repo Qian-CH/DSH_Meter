@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH_Meter",
-    "description": "Track DeepSeek usage, Qoder Credits or OpenCode Go limits. Confirm before switching providers."
+    "description": "Track DeepSeek usage, Qoder Credits or OpenCode Go limits. Meters switch automatically with the session provider."
   }
 }

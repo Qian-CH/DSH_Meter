@@ -309,39 +309,40 @@ test('initial limit can be entered manually and persists across reload', async (
   }
 });
 
-test('decline is sticky until the provider changes and stale confirmations are ignored', async () => {
+test('provider changes switch modes automatically without confirmation', async () => {
   const h = createHarness();
   try {
     await h.flush();
     const { modes } = h.actions();
     const state = modes.getSnapshot;
     modes.detect('s','qoder');
-    const old = state().proposal;
-    assert.equal(state().mode,'ds');
-    modes.answer(old,false);
-    modes.detect('s','qoder');
+    assert.equal(state().mode,'intl');
     assert.equal(state().proposal,null);
+    assert.equal(h.snapshot().balance.status,'hidden');
+    // Manual selection still works, and the same provider does not override it.
+    modes.ask('ds');
+    assert.ok(state().proposal);
+    modes.answer(state().proposal,true);
+    assert.equal(state().mode,'ds');
+    modes.detect('s','qoder');
+    assert.equal(state().mode,'ds');
+    // Unknown providers never force a switch or open a dialog.
     modes.detect('s','custom');
     assert.equal(state().proposal,null);
+    assert.equal(state().detected.target,undefined);
+    // A different mapped provider switches silently again.
     modes.detect('s','qodercn');
-    modes.answer(old,true);
-    assert.equal(state().mode,'ds');
-    modes.answer(state().proposal,true);
     assert.equal(state().mode,'cn');
-    assert.equal(h.snapshot().balance.status,'hidden');
-    const count = {...h.counts};
-    await h.triggerFocus();
-    assert.deepEqual(h.counts,count);
+    assert.equal(state().proposal,null);
     modes.detect('s','deepseek-account');
-    assert.equal(state().mode,'cn');
-    modes.answer(state().proposal,true);
     await h.flush();
     assert.equal(state().mode,'ds');
+    assert.equal(state().proposal,null);
     assert.equal(h.snapshot().balance.status,'ready');
   } finally { h.dispose(); }
 });
 
-test('active model store debounces rapid changes, invalidates dialogs and detaches',async()=>{
+test('active model store debounces rapid changes, auto-switches and detaches',async()=>{
   let current = 'qoder';
   const listeners = new Set();
   const subscribe = fn => { listeners.add(fn);return ()=>listeners.delete(fn); };
@@ -355,12 +356,14 @@ test('active model store debounces rapid changes, invalidates dialogs and detach
     const change = provider => {current=provider;for (const fn of listeners) fn();};
     change('qodercn');
     change('qoder');
+    assert.equal(modes.getSnapshot().mode,'ds');
     assert.equal(modes.getSnapshot().proposal,null);
     await new Promise(resolve=>realSetTimeout(resolve,510));
-    const old=modes.getSnapshot().proposal;
-    assert.equal(old.target,'intl');
+    assert.equal(modes.getSnapshot().mode,'intl');
+    assert.equal(modes.getSnapshot().proposal,null);
+    assert.equal(modes.getSnapshot().detected.provider,'qoder');
     change('deepseek-account');
-    modes.answer(old,true);
+    await new Promise(resolve=>realSetTimeout(resolve,510));
     assert.equal(modes.getSnapshot().mode,'ds');
     assert.equal(modes.getSnapshot().proposal,null);
   } finally { h.dispose(); }
@@ -382,42 +385,82 @@ test('Qoder can be selected independently of a DeepSeek sign-in',async()=>{
 });
 
 
-test('custom provider mapping requires consent and can be forgotten',async()=>{
+test('custom provider mapping requires consent, auto-switches once mapped and can be forgotten',async()=>{
   const h=createHarness();
   try {
     const {modes:m}=h.actions();
     const state=m.getSnapshot;
     m.detect('s','my-custom');
     assert.equal(state().proposal,null);
+    assert.equal(state().detected.target,undefined);
     m.bind('cn');
     m.answer(state().proposal,false);
     assert.equal(state().detected.target,undefined);
+    assert.equal(state().mode,'ds');
     m.bind('intl');
     m.answer(state().proposal,true);
+    assert.equal(state().mode,'intl');
+    assert.equal(state().detected.target,'intl');
     m.detect('s','deepseek-account');
-    m.answer(state().proposal,true);
+    assert.equal(state().mode,'ds');
+    assert.equal(state().proposal,null);
     m.detect('s','my-custom');
-    assert.equal(state().proposal.target,'intl');
-    m.answer(state().proposal,false);
+    assert.equal(state().mode,'intl');
+    assert.equal(state().proposal,null);
+    assert.equal(state().detected.target,'intl');
     m.forget();
+    assert.equal(state().detected.target,undefined);
     m.detect('b','my-custom');
     assert.equal(state().proposal,null);
   } finally {h.dispose();}
 });
 
-test('OpenCode Go is separate from Zen and changes only with confirmation',async()=>{
+test('OpenCode Go is separate from Zen and switches automatically when mapped',async()=>{
   const h=createHarness();
   try {
     const {modes:m}=h.actions();
-    m.detect('s','opencode');assert.equal(m.getSnapshot().proposal,null);
-    m.detect('s','opencode-go');assert.equal(m.getSnapshot().mode,'ds');
-    m.answer(m.getSnapshot().proposal,false);
-    m.detect('s','opencode-go');assert.equal(m.getSnapshot().proposal,null);
-    m.detect('s','deepseek-go-custom');assert.equal(m.getSnapshot().proposal,null);
-    m.bind('go');m.answer(m.getSnapshot().proposal,true);
+    m.detect('s','opencode');
+    assert.equal(m.getSnapshot().mode,'ds');
+    assert.equal(m.getSnapshot().proposal,null);
+    m.detect('s','opencode-go');
+    assert.equal(m.getSnapshot().mode,'go');
+    assert.equal(m.getSnapshot().proposal,null);
+    m.detect('s','deepseek-go-custom');
+    assert.equal(m.getSnapshot().mode,'go');
+    assert.equal(m.getSnapshot().detected.target,undefined);
+    m.bind('go');
+    assert.equal(m.getSnapshot().proposal.bind,true);
+    m.answer(m.getSnapshot().proposal,true);
     assert.equal(m.getSnapshot().mode,'go');assert.equal(h.snapshot().balance.status,'hidden');
-    m.detect('s','deepseek-official');assert.equal(m.getSnapshot().mode,'go');
-    m.answer(m.getSnapshot().proposal,true);await h.flush();
+    m.detect('s','deepseek-official');
+    assert.equal(m.getSnapshot().mode,'ds');
+    assert.equal(m.getSnapshot().proposal,null);
+    await h.flush();
     assert.equal(h.snapshot().balance.status,'ready');
+    m.detect('s','deepseek-go-custom');
+    assert.equal(m.getSnapshot().mode,'go');
+    assert.equal(m.getSnapshot().proposal,null);
+    assert.equal(m.getSnapshot().detected.target,'go');
+  } finally {h.dispose();}
+});
+
+test('official daily statistics take precedence, fall back independently and reset on account change',async()=>{
+  let available=true, localCalls=0;
+  const h=createHarness({fetch:async url=>{
+    if(!url.endsWith('/official')){localCalls++;return usageResponse();}
+    return {ok:true,json:async()=>available?{ok:true,official:true,dayStart:Math.floor((Date.now()+28800000)/86400000)*86400000-28800000,
+      generatedAt:Date.now(),tokens:{input:123,output:45,total:168},costYuan:0.125,requests:7}:{ok:false,error:'network'}};
+  }});
+  try {
+    await h.flush();
+    assert.equal(h.snapshot().usage.official,true);
+    assert.equal(localCalls,0);
+    available=false;h.setAccount('acct-B','50');await h.setState(signedInState);await h.flush();
+    assert.equal(h.snapshot().usage.official,false);
+    assert.equal(h.snapshot().usage.syncError,'network');
+    assert.equal(localCalls,1);
+    available=true;await h.triggerFocus();
+    assert.equal(h.snapshot().usage.official,true);
+    assert.equal(h.snapshot().usage.tokens.total,168);
   } finally {h.dispose();}
 });
