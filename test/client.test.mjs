@@ -357,10 +357,168 @@ test('pinning the sidebar meter stops automatic switching until unpinned',async(
     assert.equal(m.getSnapshot().mode,'go');
     m.unpin();
     assert.equal(m.getSnapshot().pinned,false);
+    assert.equal(m.getSnapshot().mode,'intl');
     assert.equal(globalThis.localStorage.getItem('dsh.meter.pin.v1'),null);
     m.detect('s','qodercn');
     assert.equal(m.getSnapshot().mode,'cn');
   } finally {h.dispose();}
+});
+
+test('pinning the open DeepSeek meter preserves account and usage snapshots', async () => {
+  const h = createHarness();
+  try {
+    await h.flush();
+    const { modes } = h.actions();
+    modes.detect('s', 'deepseek-account');
+    const before = h.snapshot();
+    const calls = { ...h.counts };
+    modes.togglePin();
+    assert.equal(h.snapshot().balance, before.balance);
+    modes.togglePin();
+    await h.flush();
+    assert.equal(h.snapshot().usage, before.usage);
+    assert.deepEqual(h.counts, calls);
+  } finally {
+    storage.delete('dsh.meter.pin.v1');
+    h.dispose();
+  }
+});
+
+test('linking a custom provider preserves the pin until the user unpins', () => {
+  const h = createHarness();
+  try {
+    const { modes } = h.actions();
+    modes.pin('intl');
+    modes.detect('s', 'custom-pinned');
+    modes.bind('go');
+    modes.answer(modes.getSnapshot().proposal, true);
+    assert.equal(modes.getSnapshot().detected.target, 'go');
+    assert.equal(modes.getSnapshot().mode, 'intl');
+    assert.equal(storage.get('dsh.meter.pin.v1'), 'intl');
+    modes.unpin();
+    assert.equal(modes.getSnapshot().mode, 'go');
+    modes.ask('ds');
+    modes.detect('s', 'custom-pinned');
+    assert.equal(modes.getSnapshot().mode, 'ds');
+  } finally {
+    storage.delete('dsh.meter.pin.v1');
+    storage.delete('dsh.meter.provider.v1:custom-pinned');
+    h.dispose();
+  }
+});
+
+function watchModel(t, initialProvider) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let row = { status: 'ready', routable: true, current: { provider: initialProvider } };
+  const listeners = new Set();
+  const store = {
+    getSnapshot: () => row,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  const list = {
+    getSnapshot: () => ({ byId: { s: { id: 's', retainedBy: { mainView: 1 } } } }),
+    subscribe: () => () => {},
+  };
+  const h = createHarness({ selection: {
+    sessions: { list },
+    modelDirectories: { directoryFor: () => ({ store }) },
+  } });
+  t.after(() => {
+    h.dispose();
+    storage.delete('dsh.meter.pin.v1');
+    assert.equal(listeners.size, 0);
+  });
+  return {
+    modes: h.actions().modes,
+    select(provider, pending = false) {
+      row = pending
+        ? { ...row, status: 'selecting', pending: { provider } }
+        : { status: 'ready', routable: true, current: { provider } };
+      for (const fn of listeners) fn();
+    },
+    settle: () => t.mock.timers.tick(450),
+  };
+}
+
+test('unpin immediately returns to the provider selected in the main view', t => {
+  const { modes, select, settle } = watchModel(t, 'opencode-go');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'go');
+  modes.pin('ds');
+  select('qoder');
+  assert.equal(modes.getSnapshot().mode, 'ds');
+  assert.equal(modes.getSnapshot().detected.provider, 'qoder');
+  modes.unpin();
+  assert.equal(modes.getSnapshot().mode, 'intl');
+  assert.equal(modes.getSnapshot().pinned, false);
+});
+
+test('a manual choice wins over a queued switch and a same-provider model refresh', t => {
+  const { modes, select, settle } = watchModel(t, 'qoder');
+  modes.ask('go');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'go');
+  select('qoder', true);
+  select('qoder');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'go');
+  assert.equal(modes.getSnapshot().detected.provider, 'qoder');
+  modes.togglePin();
+  modes.togglePin();
+  assert.equal(modes.getSnapshot().mode, 'intl');
+});
+
+test('unpinning during a model change waits for the new provider', t => {
+  const { modes, select, settle } = watchModel(t, 'qoder');
+  settle();
+  modes.pin('go');
+  select('deepseek', true);
+  modes.unpin();
+  assert.equal(modes.getSnapshot().detected, null);
+  assert.equal(modes.getSnapshot().mode, 'go');
+  select('deepseek');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'ds');
+});
+
+test('a delayed provider switch skips a new pin and a stale link confirmation', t => {
+  const { modes, select, settle } = watchModel(t, 'custom-before-change');
+  modes.bind('cn');
+  const proposal = modes.getSnapshot().proposal;
+  select('qoder');
+  modes.answer(proposal, true);
+  assert.equal(storage.has('dsh.meter.provider.v1:custom-before-change'), false);
+  modes.pin('ds');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'ds');
+  modes.unpin();
+  assert.equal(modes.getSnapshot().mode, 'intl');
+});
+
+test('Go period preference survives reload, stays independent of Pin and resets to Auto', () => {
+  const key = 'dsh.meter.goWindow.v1';
+  storage.set(key, 'invalid');
+  let h = createHarness();
+  try {
+    const { modes } = h.actions();
+    assert.equal(modes.getSnapshot().goWindow, null);
+    modes.chooseWindow('weekly');
+    modes.pin('go');
+    modes.ask('cn');
+    assert.equal(storage.get(key), 'weekly');
+    h.dispose();
+    h = createHarness();
+    const restored = h.actions().modes;
+    assert.equal(restored.getSnapshot().goWindow, 'weekly');
+    assert.equal(restored.getSnapshot().pinned, false);
+    restored.chooseWindow(null);
+    assert.equal(restored.getSnapshot().goWindow, null);
+    assert.equal(storage.has(key), false);
+  } finally {
+    storage.delete(key);
+    storage.delete('dsh.meter.pin.v1');
+    h.dispose();
+  }
 });
 
 test('pinned meter survives reload and manual selection resets it',async()=>{
@@ -386,32 +544,20 @@ test('pinned meter survives reload and manual selection resets it',async()=>{
   } finally {h.dispose();}
 });
 
-test('active model store debounces rapid changes, auto-switches and detaches',async()=>{
-  let current = 'qoder';
-  const listeners = new Set();
-  const subscribe = fn => { listeners.add(fn);return ()=>listeners.delete(fn); };
-  const store = { subscribe,getSnapshot:()=>({status:'ready',routable:true,current:{provider:current}}) };
-  const h = createHarness({selection:{
-    sessions:{list:{subscribe,getSnapshot:()=>({byId:{s:{id:'s',retainedBy:{mainView:1}}}})}},
-    modelDirectories:{directoryFor:()=>({store})}
-  }});
-  try {
-    const {modes} = h.actions();
-    const change = provider => {current=provider;for (const fn of listeners) fn();};
-    change('qodercn');
-    change('qoder');
-    assert.equal(modes.getSnapshot().mode,'ds');
-    assert.equal(modes.getSnapshot().proposal,null);
-    await new Promise(resolve=>realSetTimeout(resolve,510));
-    assert.equal(modes.getSnapshot().mode,'intl');
-    assert.equal(modes.getSnapshot().proposal,null);
-    assert.equal(modes.getSnapshot().detected.provider,'qoder');
-    change('deepseek-account');
-    await new Promise(resolve=>realSetTimeout(resolve,510));
-    assert.equal(modes.getSnapshot().mode,'ds');
-    assert.equal(modes.getSnapshot().proposal,null);
-  } finally { h.dispose(); }
-  assert.equal(listeners.size,0);
+test('active model store debounces rapid changes, auto-switches and detaches', t => {
+  const { modes, select, settle } = watchModel(t, 'qoder');
+  select('qodercn');
+  select('qoder');
+  assert.equal(modes.getSnapshot().mode, 'ds');
+  assert.equal(modes.getSnapshot().proposal, null);
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'intl');
+  assert.equal(modes.getSnapshot().proposal, null);
+  assert.equal(modes.getSnapshot().detected.provider, 'qoder');
+  select('deepseek-account');
+  settle();
+  assert.equal(modes.getSnapshot().mode, 'ds');
+  assert.equal(modes.getSnapshot().proposal, null);
 });
 
 test('Qoder can be selected independently of a DeepSeek sign-in',async()=>{

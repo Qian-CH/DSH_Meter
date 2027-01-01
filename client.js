@@ -708,27 +708,37 @@ window.__ModuleLoader__.load({
       ['qoder', 'intl'], ['qodercn', 'cn'], ['qoder-cn', 'cn'],
     ]);
     const MODES = ['ds', 'go', 'intl', 'cn'];
+    const GO_WINDOWS = ['rolling', 'weekly', 'monthly'];
+    const GO_WINDOW_STORE = 'dsh.meter.goWindow.v1';
     function createModes(onSwitch) {
-      let state = { mode: 'ds', proposal: null, detected: null, pinned: false };
+      let state = { mode: 'ds', proposal: null, detected: null, pinned: false, goWindow: null };
+      let manualKey;
       const listeners = new Set();
-      const publish = next => { state = next; for (const fn of [...listeners]) fn(); };
-      let previous = null;
+      const publish = next => {
+        const changed = next.mode !== state.mode;
+        state = next;
+        for (const fn of [...listeners]) fn();
+        // Reload account data only when actually switching meters.
+        if (changed) onSwitch(next.mode);
+      };
       const prefix = 'dsh.meter.provider.v1:';
       const pinKey = 'dsh.meter.pin.v1';
       try {
         const saved = globalThis.localStorage.getItem(pinKey);
-        if (['ds', 'go', 'intl', 'cn'].includes(saved)) state = { ...state, mode: saved, pinned: true };
+        if (MODES.includes(saved)) state = { ...state, mode: saved, pinned: true };
+        const period = globalThis.localStorage.getItem(GO_WINDOW_STORE);
+        if (GO_WINDOWS.includes(period)) state = { ...state, goWindow: period };
       } catch {}
       function pin(mode) {
-        state = { ...state, mode, pinned: true, proposal: null };
+        if (!MODES.includes(mode)) return;
+        manualKey = undefined;
         try { globalThis.localStorage.setItem(pinKey, mode); } catch {}
-        publish(state);
-        onSwitch(mode);
+        publish({ ...state, mode, pinned: true, proposal: null });
       }
       function unpin() {
+        if (!state.pinned) return;
         try { globalThis.localStorage.removeItem(pinKey); } catch {}
-        publish({ ...state, pinned: false });
-        previous = null;
+        publish({ ...state, pinned: false, mode: state.detected?.target ?? state.mode, proposal: null });
       }
       function mapped(id) {
         if (PROVIDERS.has(id)) return PROVIDERS.get(id);
@@ -740,28 +750,32 @@ window.__ModuleLoader__.load({
       return {
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         getSnapshot: () => state,
-        detect(session, provider) {
-          const target = provider ? mapped(provider) : undefined;
-          const key = JSON.stringify([session, provider]);
-          if (key === previous) return;
-          previous = key;
-          const detected = provider ? { target, provider, key } : null;
-          if (state.pinned) {
-            publish({ ...state, detected, proposal: null });
-            return;
-          }
-          if (target && target !== state.mode) {
-            publish({ ...state, detected, mode: target, proposal: null });
-            onSwitch(target);
-            return;
-          }
-          publish({ ...state, detected, proposal: null });
+        chooseWindow(goWindow) {
+          if (goWindow === state.goWindow || (goWindow !== null && !GO_WINDOWS.includes(goWindow))) return;
+          try {
+            if (goWindow) globalThis.localStorage.setItem(GO_WINDOW_STORE, goWindow);
+            else globalThis.localStorage.removeItem(GO_WINDOW_STORE);
+          } catch {}
+          publish({ ...state, goWindow });
         },
-        suspend() {
-          if (state.proposal?.provider) {
-            previous = null;
-            publish({ ...state, proposal: null, detected: null });
-          }
+        detect(session, provider, defer) {
+          const key = provider ? JSON.stringify([session, provider]) : undefined;
+          // A model change can briefly clear the directory within the same session.
+          if (!session || (key && key !== manualKey)) manualKey = undefined;
+          if (key === state.detected?.key) return;
+          const target = provider ? mapped(provider) : undefined;
+          const detected = provider ? { target, provider, key } : null;
+          const next = { ...state, detected, proposal: null };
+          if (!target || target === state.mode || state.pinned || key === manualKey) return publish(next);
+          if (!defer) return publish({ ...next, mode: target });
+          // Unpin and provider linking need the latest selection immediately.
+          // Debounce only the automatic change to the visible meter.
+          publish(next);
+          defer(() => {
+            if (state.detected === detected && !state.pinned && manualKey !== key) {
+              publish({ ...state, mode: target });
+            }
+          });
         },
         forget() {
           const d = state.detected;
@@ -781,35 +795,38 @@ window.__ModuleLoader__.load({
           else pin(state.mode);
         },
         ask(target) {
-          if (!['ds','cn','intl','go'].includes(target) || target === state.mode) return;
-          const changed = target !== state.mode;
-          const next = { ...state, mode: target, proposal: null, pinned: false };
-          try { globalThis.localStorage.removeItem(pinKey); } catch {}
-          publish(next);
-          if (changed) onSwitch(target);
+          if (!MODES.includes(target) || target === state.mode) return;
+          manualKey = state.detected?.key;
+          if (state.pinned) {
+            try { globalThis.localStorage.removeItem(pinKey); } catch {}
+          }
+          publish({ ...state, mode: target, proposal: null, pinned: false });
         },
         answer(proposal, yes) {
           if (!proposal || proposal !== state.proposal) return;
-          const mode = yes === true ? proposal.target : state.mode;
-          const changed = mode !== state.mode;
-          let detected = state.detected;
-          if (yes === true && proposal.bind && detected?.provider === proposal.provider) {
-            try { globalThis.localStorage.setItem(prefix + encodeURIComponent(proposal.provider),mode); } catch {}
-            detected = { ...detected, target: mode };
+          if (yes !== true || !proposal.bind || state.detected?.provider !== proposal.provider) {
+            publish({ ...state, proposal: null });
+            return;
           }
-          publish({ ...state, detected, mode, proposal: null });
-          if (changed) onSwitch(mode);
+          const { provider, target } = proposal;
+          manualKey = undefined;
+          try { globalThis.localStorage.setItem(prefix + encodeURIComponent(provider), target); } catch {}
+          const detected = { ...state.detected, target };
+          publish({ ...state, detected, mode: state.pinned ? state.mode : target, proposal: null });
         },
       };
     }
 
     function watchSelection(scope, modes) {
       let unsubscribe, timer, selected, owner;
-      function resolve() {
+      const defer = switchMode => {
         clearTimeout(timer);
-        const entries = Object.values(scope.sessions.list.getSnapshot().byId)
-          .filter(row => row.retainedBy?.mainView > 0);
-        const id = entries.length === 1 ? entries[0].id : undefined;
+        timer = setTimeout(switchMode, 450);
+      };
+      function resolve() {
+        const entry = Object.values(scope.sessions.list.getSnapshot().byId)
+          .find(row => row.retainedBy?.mainView > 0);
+        const id = entry?.id;
         let store;
         try { if (id) store = scope.modelDirectories.directoryFor(id).store; } catch {}
         if (selected !== store || owner !== id) {
@@ -820,10 +837,7 @@ window.__ModuleLoader__.load({
         }
         const row = store?.getSnapshot();
         const provider = row?.status === 'ready' && row.routable && !row.pending ? row.current?.provider : undefined;
-        const old = modes.getSnapshot().detected;
-        if (old && old.key !== JSON.stringify([id, provider])) modes.suspend();
-        if (!provider && (!id || row?.status === 'ready')) modes.detect(null, null);
-        if (provider && typeof provider === 'string') timer = setTimeout(() => modes.detect(id, provider), 450);
+        modes.detect(id, typeof provider === 'string' ? provider : null, defer);
       }
       const off = scope.sessions.list.subscribe(resolve);
       resolve();
@@ -925,20 +939,23 @@ body[data-ds-dark-theme] .dsm-wrap {
 .dsm-wrap :is(.dsm-primary,.dsh-ub-cal-submit):focus-visible{outline-color:var(--on-blue);outline-offset:-4px}
 .dsm-dialog p{margin:10px 0 0;color:var(--muted)}
 .dsm-wrap .dsm-choice{width:100%;height:auto;min-height:42px;text-align:left;padding:9px;gap:10px;margin-top:3px}
+.dsm-wrap .dsm-choice-row{display:flex;align-items:center;gap:2px;margin-top:3px}
+.dsm-wrap .dsm-choice-row .dsm-choice{flex:1;width:auto;min-width:0;margin-top:0}
+.dsm-wrap .dsm-menu-pin,.dsm-wrap .dsm-menu-pin-slot{width:22px;height:34px;flex:none}
 .dsm-choice:disabled{background:var(--hover);opacity:1}
 .dsm-wrap .dsm-rule{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
-.dsm-wrap .dsm-pinbtn, .dsm-wrap .dsm-pinflag { display:inline-flex; align-items:center; gap:3px; color:var(--blue); }
-.dsm-wrap .dsm-pinbtn { width:100%; min-height:36px; padding:6px 9px; margin:0 0 5px; border:1px solid var(--line); border-radius:7px; background:transparent; font:inherit; text-align:left; cursor:pointer; }
-.dsm-wrap .dsm-pinbtn[data-active='true'] { background:color-mix(in srgb,var(--blue) 9%,transparent); border-color:color-mix(in srgb,var(--blue) 45%,var(--line)); }
-.dsm-wrap .dsm-pinstate { margin-left:auto; font-size:12px; }
-.dsm-wrap .dsm-pinflag { flex:none; width:22px; height:22px; justify-content:center; padding:0; border:0; border-radius:5px; background:transparent; cursor:pointer; }
+.dsm-wrap .dsm-pinflag { display:inline-flex; align-items:center; justify-content:center; padding:0; border:0; background:transparent; color:var(--muted); cursor:pointer; border-radius:5px; }
 .dsm-wrap .dsm-pinflag:hover { background:var(--hover); }
-.dsm-wrap .dsm-pin-corner { position:absolute; top:-5px; right:-5px; z-index:2; width:20px; height:20px; border-radius:50%; background:var(--paper); box-shadow:0 0 0 1px var(--line); }
-.dsm-wrap .dsm-pinflag[data-on='false'] { color:var(--muted); opacity:.65; }
-.dsm-wrap .dsm-go-window { display:flex; flex-wrap:wrap; gap:4px; padding:6px 0 2px; }
-.dsm-wrap .dsm-go-option { font:inherit; font-size:12px; line-height:18px; padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--muted); cursor:pointer; }
+.dsm-wrap .dsm-pinflag[data-on='true'] { color:var(--blue); }
+.dsm-wrap .dsm-pinflag[data-on='false'] { color:color-mix(in srgb,var(--ink) 36%,transparent); opacity:1; }
+.dsm-wrap .dsm-pin-corner { position:absolute; top:-2px; right:-4px; z-index:2; width:14px; height:14px; border-radius:0; background:transparent; box-shadow:none; }
+.dsm-wrap .dsm-head-actions { display:flex; align-items:center; gap:2px; margin-left:auto; }
+.dsm-wrap .dsm-head-pin { width:28px; height:28px; }
+.dsm-wrap .dsm-choice-id { display:inline-flex; align-items:center; gap:4px; }
+.dsm-wrap .dsm-go-window { display:flex; flex-wrap:wrap; gap:2px; margin-left:auto; }
+.dsm-wrap .dsm-go-option { font:inherit; font-size:11px; line-height:16px; padding:2px 5px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--muted); cursor:pointer; white-space:nowrap; }
 .dsm-wrap .dsm-go-option[data-active='true'] { background:var(--blue); color:var(--on-blue); border-color:transparent; }
-.dsm-wrap .dsm-go-option:disabled { opacity:.45; cursor:default; }
+.dsm-wrap :is(.dsm-go-option,.dsm-go-period):disabled { opacity:.55; cursor:default; }
 .dsm-wrap .dsm-go-period { font:inherit; font-weight:inherit; color:inherit; background:transparent; border:0; padding:0; cursor:pointer; text-align:left; }
 .dsm-wrap .dsm-go-period[data-shown='true'] { color:var(--blue); font-weight:600; }
 .dsm-wrap tr[data-shown='true'] th { color:var(--blue); }
@@ -1006,7 +1023,13 @@ body[data-ds-dark-theme] .dsm-wrap {
 .dsm-go .dsm-go-extra {display:grid;gap:4px;padding:0 0 9px}
 .dsm-go .dsm-go-extra .dsm-between {flex-wrap:wrap}
 .dsm-go .dsm-go-extra strong {font-weight:500;color:var(--ink)}
-.dsm-go .dsh-ub-foot {min-height:28px}
+.dsm-go .dsm-go-footer {min-height:28px; gap:4px}
+.dsm-go .dsm-go-footer>.dsm-sub {font-size:11px; white-space:nowrap}
+.dsm-go .dsm-go-footer .dsh-ub-refresh {flex:none}
+@media(max-width:300px){
+  .dsm-go .dsm-go-footer:has(.dsm-go-window)>.dsm-sub {flex-basis:100%}
+  .dsm-go .dsm-go-footer .dsm-go-window {margin-left:0}
+}
 .dsm-go .dsm-go-value {margin-left:auto;text-align:right;min-width:0;font-weight:600;overflow-wrap:anywhere}
 @media(max-width:255px){
   .dsm-wrap .dsh-ub-root .dsm-go{padding-inline:10px}
@@ -1052,11 +1075,13 @@ body[data-ds-dark-theme] .dsm-wrap {
       return h('svg', { width:size,height:size,viewBox:'0 0 24 24',className:'dsm-brand','aria-hidden':true,focusable:false },
         paths.map(([d,fill],key)=>h('path',{d,fill,key})));
     }
-    function Glyph({ type }) {
-      if (type === 'pin') return h('svg',{width:15,height:15,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},
-        h('path',{d:'M5.5 1.8h5l-.8 4.1 2.1 2v1.2H4.2V7.9l2.1-2z'}),h('path',{d:'M8 9.1v5.1'}));
+    function Glyph({ type, size = 15 }) {
+      if (type === 'pin') return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none','aria-hidden':true},
+        h('g',{transform:'translate(24 0) scale(-1 1)'},
+          h('g',{transform:'rotate(-45 12 12)'},
+            h('path',{d:'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',fill:'currentColor',stroke:'currentColor',strokeWidth:.7,strokeLinejoin:'round'}))));
       const d = { switch:'M2 5h12l-3-3M14 11H2l3 3', close:'M3 3l10 10M13 3L3 13', tick:'M2 8l4 4 8-8', right:'M6 3l5 5-5 5' }[type];
-      return h('svg',{width:15,height:15,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d}));
+      return h('svg',{width:size,height:size,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d}));
     }
     function usePanel(open, root, trigger, close) {
       const latest = React.useRef(close);
@@ -1115,10 +1140,12 @@ body[data-ds-dark-theme] .dsm-wrap {
       },[open]);
     }
     const nameOf=(key,zh)=>key==='go'?'OpenCode Go':key==='ds'?'DeepSeek':key==='cn'?(zh?'Qoder 中国版':'Qoder China'):(zh?'Qoder 国际版':'Qoder Global');
-    function Head({mode,zh,menu}) {
+    function Head({mode,zh,menu,pinned,onPin}) {
       return h('div',{className:'dsm-head'},
         h('span',{className:'dsm-inline dsm-title'},h(Brand,{mode}),nameOf(mode,zh)),
-        h('button',{className:'dsm-action',type:'button',onClick:menu},h(Glyph,{type:'switch'}),zh?'切换':'Switch'));
+        h('span',{className:'dsm-head-actions'},
+          onPin&&h('button',{type:'button',className:'dsm-pinflag dsm-head-pin','data-on':pinned?'true':'false','aria-pressed':pinned?'true':'false','aria-label':pinned?(zh?'取消固定显示':'Unpin meter'):(zh?'固定当前显示':'Pin current meter'),title:pinned?(zh?'已固定 · 点击取消':'Pinned · click to unpin'):(zh?'固定当前显示':'Pin current meter'),onClick:onPin},h(Glyph,{type:'pin',size:15})),
+          h('button',{className:'dsm-action',type:'button',onClick:menu},h(Glyph,{type:'switch'}),zh?'切换':'Switch')));
     }
     function Bar({ratio,label}) {
       if (!Number.isFinite(ratio)) return null;
@@ -1137,7 +1164,7 @@ body[data-ds-dark-theme] .dsm-wrap {
         h('div',{className:'dsm-between'},h('span',{className:'dsm-title'},title),
           h('button',{type:'button',className:'dsm-icon','aria-label':/[^\x00-\x7F]/.test(title)?'关闭':'Close',onClick:dismiss},h(Glyph,{type:'close'}))), children);
     }
-    function Quota({ region, zh, wide, menu, t }) {
+    function Quota({ region, zh, wide, menu, t, pinned, onPin }) {
       const [value,setValue]=React.useState(null);
       const [open,setOpen]=React.useState(false);
       const [busy,setBusy]=React.useState(true);
@@ -1182,7 +1209,7 @@ body[data-ds-dark-theme] .dsm-wrap {
             h('span',{className:'dsm-cut '+(error?'dsm-warn':'dsm-weak')},note),
           wide&&h(ChevronUp)),
         open&&h('div',{className:'dsh-ub-panel dsm-go dsm-unified',role:'dialog',popover:'manual',tabIndex:-1,'aria-label':label},
-          h(Head,{mode:region,zh,menu:()=>{setOpen(false);menu();}}),
+          h(Head,{mode:region,zh,menu:()=>{setOpen(false);menu();},pinned,onPin}),
           !bucket&&h('div',{role:'status'},
             h('div',{className:'dsm-strong'},note),
             error&&h('div',{className:'dsm-weak',style:{marginTop:5}},value.error==='sdk'?
@@ -1213,9 +1240,7 @@ body[data-ds-dark-theme] .dsm-wrap {
             h('button',{type:'button',className:'dsh-ub-refresh','aria-label':t('refresh'),title:t('refresh'),'data-busy':busy,disabled:busy,onClick:()=>retry(n=>n+1)},h(RefreshGlyph)))));
     }
     // Subscription data and local message statistics succeed or fail independently.
-    const GO_WINDOW_STORE = 'dsh.meter.goWindow.v1';
-    let GO_WINDOW_KEY = (() => { try { const value = globalThis.localStorage.getItem(GO_WINDOW_STORE); return ['rolling','weekly','monthly'].includes(value) ? value : null; } catch { return null; } })();
-    function GoMeter({ zh, wide, menu, t, custom }) {
+    function GoMeter({ zh, wide, menu, t, custom, pinned, onPin, goWindow, chooseWindow }) {
       const [account,setAccount]=React.useState(null);
       const [daily,setDaily]=React.useState(null);
       const [busy,setBusy]=React.useState(false);
@@ -1262,21 +1287,12 @@ body[data-ds-dark-theme] .dsm-wrap {
           for(const item of active.values())item.abort();
         };
       },[custom]);
-      const keys=['rolling','weekly','monthly'];
       const names=zh?['5 小时','每周','每月']:['5 hours','Weekly','Monthly'];
-      const rows=keys.map((key,i)=>({key,name:names[i],data:account?.meters?.[key]}));
+      const rows=GO_WINDOWS.map((key,i)=>({key,name:names[i],data:account?.meters?.[key]}));
       const known=rows.filter(row=>row.data);
-      const auto=known.slice().sort((a,b)=>a.data.left-b.data.left || Number(b.data.limited)-Number(a.data.limited))[0];
-      const picked=GO_WINDOW_KEY?rows.find(row=>row.key===GO_WINDOW_KEY&&row.data):undefined;
-      const tight=picked||auto;
-      const [,rerenderWindow]=React.useState(0);
-      const chooseWindow=key=>{
-        const next=['rolling','weekly','monthly'].includes(key)?key:null;
-        if (GO_WINDOW_KEY===next) return;
-        GO_WINDOW_KEY=next;
-        try { if (next) globalThis.localStorage.setItem(GO_WINDOW_STORE,next); else globalThis.localStorage.removeItem(GO_WINDOW_STORE); } catch {}
-        rerenderWindow(value=>value+1);
-      };
+      const preferred=rows.find(row=>row.key===goWindow);
+      const tight=preferred?.data ? preferred : known.slice().sort((a,b)=>
+        a.data.left-b.data.left || Number(b.data.limited)-Number(a.data.limited))[0];
       const short=tight?tight.name+(zh&&!tight.data.limited?'余 ':' ')+(tight.data.limited?(zh?'已达限额':'at limit'):tight.data.left+'%'):'';
       const tokenText=daily?.ok?compactTokens(daily.tokens):'—';
       const message={
@@ -1299,14 +1315,14 @@ body[data-ds-dark-theme] .dsm-wrap {
             h('span',{className:'dsm-cut'},daily?.ok?tokenText+' Tokens':message),
           wide&&h(ChevronUp)),
         open&&h('div',{className:'dsh-ub-panel dsm-go',role:'dialog',popover:'manual',tabIndex:-1,'aria-label':title},
-          h(Head,{mode:'go',zh,menu:()=>{setOpen(false);menu();}}),
+          h(Head,{mode:'go',zh,menu:()=>{setOpen(false);menu();},pinned,onPin}),
           known.length ? h('table',{'aria-label':zh?'OpenCode Go 共享额度':'Shared OpenCode Go limits'},
             h('thead',null,h('tr',null,
               h('th',{scope:'col'},zh?'周期':'Period'),
               h('th',{scope:'col'},zh?'剩余额度':'Remaining'),
               h('th',{scope:'col'},zh?'重置（本地）':'Reset (local)'))),
             h('tbody',null,rows.map(({key,name,data})=>{const shown=key===tight?.key;return h('tr',{key,'data-level':data?tone(data.left):'neutral','data-shown':shown?'true':'false'},
-              h('th',{scope:'row'},h('button',{type:'button',className:'dsm-go-period','data-shown':shown?'true':'false','aria-pressed':shown?'true':'false',title:zh?'在侧栏显示此周期':'Show this period in the sidebar',onClick:()=>chooseWindow(key)},name)),
+              h('th',{scope:'row'},h('button',{type:'button',className:'dsm-go-period',disabled:!data,'data-shown':shown?'true':'false','aria-pressed':goWindow===key,title:zh?'在侧栏显示此周期':'Show this period in the sidebar',onClick:()=>chooseWindow(key)},name)),
               h('td',null,!data?'—':data.limited?h('span',{className:'dsm-go-stop'},zh?'已达限额':'At limit'):
                 h('div',{className:'dsm-go-quota'},
                   h(Bar,{ratio:data.left/100,label:name}),
@@ -1317,9 +1333,6 @@ body[data-ds-dark-theme] .dsm-wrap {
               account?.error&&h('div',{className:'dsm-sub',style:{marginTop:4}},account.error==='no-key'?
                 (zh?'请在 DSH 设置 → 模型中保存 opencode-go 的 API 密钥，然后点击刷新。':'Save the opencode-go API key in DSH Settings → Models, then refresh.'):
                 (zh?'请核对 Go 工作区、密钥和网络。':'Check the Go workspace, key and network.'))),
-          known.length>0&&h('div',{className:'dsm-go-window',role:'group','aria-label':zh?'侧栏显示周期':'Sidebar period'},
-            h('button',{type:'button',className:'dsm-go-option','data-active':GO_WINDOW_KEY?'false':'true','aria-pressed':GO_WINDOW_KEY?'false':'true',onClick:()=>chooseWindow(null)},zh?'自动':'Auto'),
-            ...rows.map(({key,name,data})=>h('button',{key:key+'-opt',type:'button',className:'dsm-go-option','data-active':GO_WINDOW_KEY===key?'true':'false','aria-pressed':GO_WINDOW_KEY===key?'true':'false',disabled:!data,onClick:()=>chooseWindow(key)},name))),
           h('details',{className:'dsm-go-day'},
             h('summary',null,h('span',null,zh?'本机今日 Token':'Local tokens today'),
               h('span',{className:'dsm-go-value'},daily?.ok?fullInteger(daily.tokens):'—'),h(ChevronUp)),
@@ -1328,15 +1341,21 @@ body[data-ds-dark-theme] .dsm-wrap {
               daily?.deepseekTokens>0&&h('div',{className:'dsm-between'},h('span',null,zh?'其中 DeepSeek Token':'Of which DeepSeek'),h('strong',null,fullInteger(daily.deepseekTokens))),
               custom&&h('div',null,(zh?'含当前关联服务商 · ':'Includes linked provider · ')+custom),
               h('span',null,zh?'按北京时间统计本机 DSH 用量':'DSH usage · Beijing time'))),
-          h('div',{className:'dsh-ub-foot'},h('span',{className:'dsm-sub',role:'status'},busy?(zh?'正在更新…':'Updating…'):
-            account?.synced?(zh?'订阅更新于 ':'Synced ')+new Date(account.synced).toLocaleTimeString(zh?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit'}):(zh?'订阅未同步':'Quota not synced')),
+          preferred&&!preferred.data&&tight&&h('div',{className:'dsm-sub',role:'status'},
+            zh?`${preferred.name}暂无数据，侧栏暂时显示${tight.name}额度。`:`No data for ${preferred.name}. Showing ${tight.name} for now.`),
+          h('div',{className:'dsh-ub-foot dsm-go-footer'},
+            h('span',{className:'dsm-sub',role:'status'},busy?(zh?'更新中…':'Updating…'):
+              account?.synced?(zh?'更新于 ':'Updated ')+new Date(account.synced).toLocaleTimeString(zh?'zh-CN':'en-GB',{hour:'2-digit',minute:'2-digit'}):(zh?'未同步':'Not synced')),
+            known.length>0&&h('div',{className:'dsm-go-window',role:'group','aria-label':zh?'侧栏显示周期':'Sidebar period'},
+              h('button',{type:'button',className:'dsm-go-option','data-active':!goWindow,'aria-pressed':!goWindow,title:zh?'自动显示剩余比例最低的周期':'Show the period with the least remaining quota',onClick:()=>chooseWindow(null)},zh?'自动':'Auto'),
+              ...rows.map(({key,name,data})=>h('button',{key,type:'button',className:'dsm-go-option','data-active':goWindow===key,'aria-pressed':goWindow===key,disabled:!data,title:name,'aria-label':name,onClick:()=>chooseWindow(key)},zh?name:({rolling:'5h',weekly:'Wk',monthly:'Mo'}[key])))),
             h('button',{type:'button',className:'dsh-ub-refresh','aria-label':t('refresh'),title:t('refresh'),'data-busy':busy,disabled:busy,onClick:()=>reload.current?.()},h(RefreshGlyph)))));
     }
 
 
     function Meter(props) {
       const {modes,chinese:zh,wide=true}=props;
-      const {mode,proposal:p,detected,pinned}=React.useSyncExternalStore(modes.subscribe,modes.getSnapshot);
+      const {mode,proposal:p,detected,pinned,goWindow}=React.useSyncExternalStore(modes.subscribe,modes.getSnapshot);
       const [menu,setMenu]=React.useState(false);
       const show=()=>setMenu(true);
       const cancel=()=>{modes.answer(p,false);};
@@ -1344,18 +1363,25 @@ body[data-ds-dark-theme] .dsm-wrap {
       const chooseMode=key=>{setMenu(false);modes.ask(key);};
       const choice=(key,bind=false)=>{
         const active=mode===key&&!bind;
-        return h('button',{key,type:'button',className:'dsm-choice','data-current':active?'true':'false',disabled:active,onClick:()=>bind?modes.bind(key):chooseMode(key)},
-          h(Brand,{mode:key}),nameOf(key,zh),
+        const row=h('button',{type:'button',className:'dsm-choice','data-current':active?'true':'false',disabled:active,onClick:()=>bind?modes.bind(key):chooseMode(key)},
+          h('span',{className:'dsm-choice-id'},h(Brand,{mode:key})),nameOf(key,zh),
           h('span',{className:'dsm-inline dsm-end dsm-sub'},active&&(zh?'当前':'Active'),h(Glyph,{type:active?'tick':'right'})));
+        const pinnedThis=pinned&&!bind&&key===mode;
+        const pinLabel=pinnedThis?(zh?'取消固定':'Unpin'):(bind?'':((zh?'固定 ':'Pin ')+nameOf(key,zh)));
+        const slot=bind?h('span',{className:'dsm-menu-pin-slot','aria-hidden':true}):h('button',{type:'button',className:'dsm-pinflag dsm-menu-pin','data-on':pinnedThis?'true':'false','aria-pressed':pinnedThis?'true':'false','aria-label':pinLabel,title:pinLabel,onClick:event=>{event.stopPropagation();if(pinnedThis)modes.unpin();else{setMenu(false);modes.pin(key);}}},h(Glyph,{type:'pin',size:12}));
+        return h('div',{key,className:'dsm-choice-row'},slot,row);
       };
-      const activeLabel=nameOf(mode,zh)+(pinned?' · '+(zh?'已固定':'Pinned'):'');
-      const pinButton=(extra='')=>h('button',{type:'button',className:'dsm-pinflag '+extra,'data-on':pinned?'true':'false','aria-pressed':pinned?'true':'false','aria-label':pinned?(zh?'取消固定显示':'Unpin meter'):(zh?'固定当前显示':'Pin current meter'),title:pinned?(zh?'已固定 · 点击取消':'Pinned · click to unpin'):(zh?'固定当前显示':'Pin current meter'),onClick:event=>{event.stopPropagation();modes.togglePin();}},h(Glyph,{type:'pin'}));
+      const pinButton=(extra='')=>h('button',{type:'button',className:'dsm-pinflag '+extra,'data-on':'true','aria-pressed':'true','aria-label':zh?'取消固定显示':'Unpin meter',title:zh?'已固定 · 点击取消':'Pinned · click to unpin',onClick:event=>{event.stopPropagation();modes.unpin();}},h(Glyph,{type:'pin',size:12}));
       return h('div',{className:'dsm-wrap','data-rail':!wide,'data-mode':mode==='go'?'go':mode==='ds'?'ds':'q'},
         h('style',null,STYLE+MODE_CSS),
         wide&&h('div',{className:'dsm-row'},
           h('button',{type:'button',className:'dsm-icon',title:nameOf(mode,zh)+' · '+title,'aria-label':title+' · '+nameOf(mode,zh),'aria-haspopup':'dialog',onClick:show},h(Brand,{mode,size:22})),
-          pinButton('dsm-pin-corner')),
-        mode==='ds'?h(UsageBar,{...props,menu:show,zh}):mode==='go'?h(GoMeter,{zh,wide,menu:show,t:props.t,custom:detected?.target==='go'&&!PROVIDERS.has(detected.provider)?detected.provider:null}):h(Quota,{key:mode,region:mode,zh,wide,menu:show,t:props.t}),
+          pinned&&pinButton('dsm-pin-corner')),
+        mode==='ds'?h(UsageBar,{...props,menu:show,zh,pinned,onPin:modes.togglePin}):
+        mode==='go'?h(GoMeter,{zh,wide,menu:show,t:props.t,pinned,onPin:modes.togglePin,
+          goWindow,chooseWindow:modes.chooseWindow,
+          custom:detected?.target==='go'&&!PROVIDERS.has(detected.provider)?detected.provider:null}):
+        h(Quota,{key:mode,region:mode,zh,wide,menu:show,t:props.t,pinned,onPin:modes.togglePin}),
         p&&p.bind?h(Modal,{key:'confirm',title:zh?'关联服务商？':'Link provider?',dismiss:cancel},
           p.provider&&h('p',null,(zh?'当前服务商 · ':'Provider · ')+p.provider),
           h('div',{className:'dsm-inline dsm-rule'},h(Brand,{mode:p.target,size:24}),h('span',{className:'dsm-title'},nameOf(p.target,zh))),
@@ -1364,8 +1390,6 @@ body[data-ds-dark-theme] .dsm-wrap {
           h('div',{className:'dsm-actions'},h('button',{type:'button',className:'dsm-action',onClick:cancel},zh?'取消':'Cancel'),
             h('button',{type:'button',className:'dsm-action dsm-primary',onClick:()=>{setMenu(false);modes.answer(p,true);}},zh?'确认关联':'Link'))):null,
         menu&&h(Modal,{key:'menu',title:zh?'统计模式':'Meter mode',dismiss:()=>setMenu(false)},
-          h('button',{type:'button',className:'dsm-pinbtn','data-active':pinned?'true':'false','aria-pressed':pinned?'true':'false',title:pinned?(zh?'取消固定':'Unpin'):(zh?'固定当前显示':'Pin current meter'),onClick:()=>modes.togglePin()},
-            h(Glyph,{type:'pin'}),h('span',null,activeLabel),h('span',{className:'dsm-pinstate'},pinned?(zh?'已固定':'Pinned'):(zh?'固定显示':'Pin'))),
           choice('ds'),choice('go'),choice('intl'),choice('cn'),
           detected&&h('div',{className:'dsm-rule dsm-sub'},(zh?'服务商 · ':'Provider · ')+detected.provider),
           detected&&!PROVIDERS.has(detected.provider)&&(detected.target?
@@ -1496,7 +1520,7 @@ body[data-ds-dark-theme] .dsm-wrap {
       try { return localStorage.getItem('dsh.usageBar.trash.v1')==='yes'; } catch {return false;}
     }
 
-    function UsageBar({ menu, zh, t, useBalance, useUsage, wake, refreshNow, calibrateLimit, followTopUp, wide = true }) {
+    function UsageBar({ menu, zh, t, useBalance, useUsage, wake, refreshNow, calibrateLimit, followTopUp, wide = true, pinned, onPin }) {
       const state = useBalance(value => value);
       const local = useUsage(value => value);
       const owner = state.status === 'ready' ? JSON.stringify([state.accountId,state.generation]) : null;
@@ -1639,7 +1663,7 @@ body[data-ds-dark-theme] .dsm-wrap {
       const submitCalibration = (value) => submitLimit(value, 'manual');
 
       const panel = open && h('div', { id: PANEL_ID, popover:'manual', tabIndex:-1, className: 'dsh-ub-panel dsm-go dsm-unified', role: 'dialog', 'aria-label': t('details'), 'aria-modal': false },
-        h(Head,{mode:'ds',zh,menu:()=>{setOpen(false);menu();}}),
+        h(Head,{mode:'ds',zh,menu:()=>{setOpen(false);menu();},pinned,onPin}),
         needsSetup && h('div', { className: 'dsh-ub-calibration dsh-ub-onboarding', role: 'group', 'aria-label': t('setupTitle') },
           h('div', { className: 'dsh-ub-cal-title' }, t('setupTitle')),
           h('div', { className: 'dsh-ub-cal-hint' }, t('setupHint')),

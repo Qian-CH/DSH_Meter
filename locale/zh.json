@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-meter",
-    "description": "监控 DeepSeek 余额和用量、Qoder Credits 或 OpenCode Go 三个订阅窗口。会话服务商变化后自动切换，可 Pin 固定当前显示。"
+    "description": "在侧栏查看 DeepSeek 余额和用量、Qoder Credits 或 OpenCode Go 剩余额度。可跟随会话自动切换，也可固定常用模式。"
   }
 }

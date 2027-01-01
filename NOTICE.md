@@ -1,5 +1,7 @@
 DeepSeek, OpenCode and Qoder marks from @lobehub/icons-static-svg 1.107.0 (https://github.com/lobehub/lobe-icons). SVG paths adapted for React. Brand marks belong to their respective owners.
 
+The pushpin glyph is adapted from [Material Icons](https://github.com/google/material-design-icons) under the [Apache License 2.0](LICENSE-APACHE-2.0.txt). The icon is rotated and mirrored for the sidebar.
+
 MIT License
 
 Copyright (c) 2023 LobeHub
