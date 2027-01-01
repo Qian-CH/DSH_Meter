@@ -707,12 +707,29 @@ window.__ModuleLoader__.load({
       ['opencode-go','go'], ['opencode_go','go'], ['deepseek','ds'],
       ['qoder', 'intl'], ['qodercn', 'cn'], ['qoder-cn', 'cn'],
     ]);
+    const MODES = ['ds', 'go', 'intl', 'cn'];
     function createModes(onSwitch) {
-      let state = { mode: 'ds', proposal: null, detected: null };
+      let state = { mode: 'ds', proposal: null, detected: null, pinned: false };
       const listeners = new Set();
       const publish = next => { state = next; for (const fn of [...listeners]) fn(); };
       let previous = null;
       const prefix = 'dsh.meter.provider.v1:';
+      const pinKey = 'dsh.meter.pin.v1';
+      try {
+        const saved = globalThis.localStorage.getItem(pinKey);
+        if (['ds', 'go', 'intl', 'cn'].includes(saved)) state = { ...state, mode: saved, pinned: true };
+      } catch {}
+      function pin(mode) {
+        state = { ...state, mode, pinned: true, proposal: null };
+        try { globalThis.localStorage.setItem(pinKey, mode); } catch {}
+        publish(state);
+        onSwitch(mode);
+      }
+      function unpin() {
+        try { globalThis.localStorage.removeItem(pinKey); } catch {}
+        publish({ ...state, pinned: false });
+        previous = null;
+      }
       function mapped(id) {
         if (PROVIDERS.has(id)) return PROVIDERS.get(id);
         try {
@@ -729,6 +746,10 @@ window.__ModuleLoader__.load({
           if (key === previous) return;
           previous = key;
           const detected = provider ? { target, provider, key } : null;
+          if (state.pinned) {
+            publish({ ...state, detected, proposal: null });
+            return;
+          }
           if (target && target !== state.mode) {
             publish({ ...state, detected, mode: target, proposal: null });
             onSwitch(target);
@@ -753,9 +774,19 @@ window.__ModuleLoader__.load({
           if (!d || PROVIDERS.has(d.provider) || !['intl','cn','go'].includes(target)) return;
           publish({ ...state, proposal: { target, provider: d.provider, bind: true } });
         },
+        pin,
+        unpin,
+        togglePin() {
+          if (state.pinned) unpin();
+          else pin(state.mode);
+        },
         ask(target) {
           if (!['ds','cn','intl','go'].includes(target) || target === state.mode) return;
-          publish({ ...state, proposal: { target } });
+          const changed = target !== state.mode;
+          const next = { ...state, mode: target, proposal: null, pinned: false };
+          try { globalThis.localStorage.removeItem(pinKey); } catch {}
+          publish(next);
+          if (changed) onSwitch(target);
         },
         answer(proposal, yes) {
           if (!proposal || proposal !== state.proposal) return;
@@ -856,6 +887,7 @@ body[data-ds-dark-theme] .dsm-wrap {
   color:var(--ink);border:none;border-radius:8px;font-size:13px;line-height:20px;font-weight:500;
 }
 .dsm-wrap .dsm-icon{flex:none;justify-content:center;width:34px;padding:0}
+.dsm-wrap .dsm-row{display:flex;align-items:center;gap:2px;min-width:0;position:relative}
 .dsm-wrap .dsm-brand{display:block;flex:none;color:var(--ink)}
 .dsm-wrap .dsm-action{height:30px;padding:0 9px;color:var(--muted);white-space:nowrap}
 .dsm-wrap .dsm-icon:hover,.dsm-wrap .dsm-choice:hover,.dsm-wrap .dsm-action:hover,.dsm-wrap .dsh-ub-trigger:hover,
@@ -895,6 +927,21 @@ body[data-ds-dark-theme] .dsm-wrap {
 .dsm-wrap .dsm-choice{width:100%;height:auto;min-height:42px;text-align:left;padding:9px;gap:10px;margin-top:3px}
 .dsm-choice:disabled{background:var(--hover);opacity:1}
 .dsm-wrap .dsm-rule{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.dsm-wrap .dsm-pinbtn, .dsm-wrap .dsm-pinflag { display:inline-flex; align-items:center; gap:3px; color:var(--blue); }
+.dsm-wrap .dsm-pinbtn { width:100%; min-height:36px; padding:6px 9px; margin:0 0 5px; border:1px solid var(--line); border-radius:7px; background:transparent; font:inherit; text-align:left; cursor:pointer; }
+.dsm-wrap .dsm-pinbtn[data-active='true'] { background:color-mix(in srgb,var(--blue) 9%,transparent); border-color:color-mix(in srgb,var(--blue) 45%,var(--line)); }
+.dsm-wrap .dsm-pinstate { margin-left:auto; font-size:12px; }
+.dsm-wrap .dsm-pinflag { flex:none; width:22px; height:22px; justify-content:center; padding:0; border:0; border-radius:5px; background:transparent; cursor:pointer; }
+.dsm-wrap .dsm-pinflag:hover { background:var(--hover); }
+.dsm-wrap .dsm-pin-corner { position:absolute; top:-5px; right:-5px; z-index:2; width:20px; height:20px; border-radius:50%; background:var(--paper); box-shadow:0 0 0 1px var(--line); }
+.dsm-wrap .dsm-pinflag[data-on='false'] { color:var(--muted); opacity:.65; }
+.dsm-wrap .dsm-go-window { display:flex; flex-wrap:wrap; gap:4px; padding:6px 0 2px; }
+.dsm-wrap .dsm-go-option { font:inherit; font-size:12px; line-height:18px; padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--muted); cursor:pointer; }
+.dsm-wrap .dsm-go-option[data-active='true'] { background:var(--blue); color:var(--on-blue); border-color:transparent; }
+.dsm-wrap .dsm-go-option:disabled { opacity:.45; cursor:default; }
+.dsm-wrap .dsm-go-period { font:inherit; font-weight:inherit; color:inherit; background:transparent; border:0; padding:0; cursor:pointer; text-align:left; }
+.dsm-wrap .dsm-go-period[data-shown='true'] { color:var(--blue); font-weight:600; }
+.dsm-wrap tr[data-shown='true'] th { color:var(--blue); }
 .dsm-wrap .dsm-end{margin-left:auto}
 .dsm-wrap .dsm-sub{font-size:12px;line-height:18px;color:var(--muted)}
 .dsm-wrap .dsm-strong,.dsm-wrap .dsh-ub-value{color:var(--ink);font-weight:600;overflow-wrap:anywhere;white-space:normal}
@@ -1006,6 +1053,8 @@ body[data-ds-dark-theme] .dsm-wrap {
         paths.map(([d,fill],key)=>h('path',{d,fill,key})));
     }
     function Glyph({ type }) {
+      if (type === 'pin') return h('svg',{width:15,height:15,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},
+        h('path',{d:'M5.5 1.8h5l-.8 4.1 2.1 2v1.2H4.2V7.9l2.1-2z'}),h('path',{d:'M8 9.1v5.1'}));
       const d = { switch:'M2 5h12l-3-3M14 11H2l3 3', close:'M3 3l10 10M13 3L3 13', tick:'M2 8l4 4 8-8', right:'M6 3l5 5-5 5' }[type];
       return h('svg',{width:15,height:15,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d}));
     }
@@ -1164,6 +1213,8 @@ body[data-ds-dark-theme] .dsm-wrap {
             h('button',{type:'button',className:'dsh-ub-refresh','aria-label':t('refresh'),title:t('refresh'),'data-busy':busy,disabled:busy,onClick:()=>retry(n=>n+1)},h(RefreshGlyph)))));
     }
     // Subscription data and local message statistics succeed or fail independently.
+    const GO_WINDOW_STORE = 'dsh.meter.goWindow.v1';
+    let GO_WINDOW_KEY = (() => { try { const value = globalThis.localStorage.getItem(GO_WINDOW_STORE); return ['rolling','weekly','monthly'].includes(value) ? value : null; } catch { return null; } })();
     function GoMeter({ zh, wide, menu, t, custom }) {
       const [account,setAccount]=React.useState(null);
       const [daily,setDaily]=React.useState(null);
@@ -1215,7 +1266,17 @@ body[data-ds-dark-theme] .dsm-wrap {
       const names=zh?['5 小时','每周','每月']:['5 hours','Weekly','Monthly'];
       const rows=keys.map((key,i)=>({key,name:names[i],data:account?.meters?.[key]}));
       const known=rows.filter(row=>row.data);
-      const tight=known.slice().sort((a,b)=>a.data.left-b.data.left || Number(b.data.limited)-Number(a.data.limited))[0];
+      const auto=known.slice().sort((a,b)=>a.data.left-b.data.left || Number(b.data.limited)-Number(a.data.limited))[0];
+      const picked=GO_WINDOW_KEY?rows.find(row=>row.key===GO_WINDOW_KEY&&row.data):undefined;
+      const tight=picked||auto;
+      const [,rerenderWindow]=React.useState(0);
+      const chooseWindow=key=>{
+        const next=['rolling','weekly','monthly'].includes(key)?key:null;
+        if (GO_WINDOW_KEY===next) return;
+        GO_WINDOW_KEY=next;
+        try { if (next) globalThis.localStorage.setItem(GO_WINDOW_STORE,next); else globalThis.localStorage.removeItem(GO_WINDOW_STORE); } catch {}
+        rerenderWindow(value=>value+1);
+      };
       const short=tight?tight.name+(zh&&!tight.data.limited?'余 ':' ')+(tight.data.limited?(zh?'已达限额':'at limit'):tight.data.left+'%'):'';
       const tokenText=daily?.ok?compactTokens(daily.tokens):'—';
       const message={
@@ -1244,18 +1305,21 @@ body[data-ds-dark-theme] .dsm-wrap {
               h('th',{scope:'col'},zh?'周期':'Period'),
               h('th',{scope:'col'},zh?'剩余额度':'Remaining'),
               h('th',{scope:'col'},zh?'重置（本地）':'Reset (local)'))),
-            h('tbody',null,rows.map(({key,name,data})=>h('tr',{key,'data-level':data?tone(data.left):'neutral'},
-              h('th',{scope:'row'},name),
+            h('tbody',null,rows.map(({key,name,data})=>{const shown=key===tight?.key;return h('tr',{key,'data-level':data?tone(data.left):'neutral','data-shown':shown?'true':'false'},
+              h('th',{scope:'row'},h('button',{type:'button',className:'dsm-go-period','data-shown':shown?'true':'false','aria-pressed':shown?'true':'false',title:zh?'在侧栏显示此周期':'Show this period in the sidebar',onClick:()=>chooseWindow(key)},name)),
               h('td',null,!data?'—':data.limited?h('span',{className:'dsm-go-stop'},zh?'已达限额':'At limit'):
                 h('div',{className:'dsm-go-quota'},
                   h(Bar,{ratio:data.left/100,label:name}),
                   h('span',{className:'dsm-go-left'},data.left+'%'))),
               h('td',null,data?h('time',{dateTime:new Date(data.reset).toISOString(),title:new Date(data.reset).toLocaleString()},resetText(data.reset)):'—')
-            )))):
+            );}))):
             h('div',{role:'status'},h('div',{className:'dsm-strong'},message),
               account?.error&&h('div',{className:'dsm-sub',style:{marginTop:4}},account.error==='no-key'?
                 (zh?'请在 DSH 设置 → 模型中保存 opencode-go 的 API 密钥，然后点击刷新。':'Save the opencode-go API key in DSH Settings → Models, then refresh.'):
                 (zh?'请核对 Go 工作区、密钥和网络。':'Check the Go workspace, key and network.'))),
+          known.length>0&&h('div',{className:'dsm-go-window',role:'group','aria-label':zh?'侧栏显示周期':'Sidebar period'},
+            h('button',{type:'button',className:'dsm-go-option','data-active':GO_WINDOW_KEY?'false':'true','aria-pressed':GO_WINDOW_KEY?'false':'true',onClick:()=>chooseWindow(null)},zh?'自动':'Auto'),
+            ...rows.map(({key,name,data})=>h('button',{key:key+'-opt',type:'button',className:'dsm-go-option','data-active':GO_WINDOW_KEY===key?'true':'false','aria-pressed':GO_WINDOW_KEY===key?'true':'false',disabled:!data,onClick:()=>chooseWindow(key)},name))),
           h('details',{className:'dsm-go-day'},
             h('summary',null,h('span',null,zh?'本机今日 Token':'Local tokens today'),
               h('span',{className:'dsm-go-value'},daily?.ok?fullInteger(daily.tokens):'—'),h(ChevronUp)),
@@ -1272,30 +1336,36 @@ body[data-ds-dark-theme] .dsm-wrap {
 
     function Meter(props) {
       const {modes,chinese:zh,wide=true}=props;
-      const {mode,proposal:p,detected}=React.useSyncExternalStore(modes.subscribe,modes.getSnapshot);
+      const {mode,proposal:p,detected,pinned}=React.useSyncExternalStore(modes.subscribe,modes.getSnapshot);
       const [menu,setMenu]=React.useState(false);
       const show=()=>setMenu(true);
-      const cancel=()=>{setMenu(false);modes.answer(p,false);};
+      const cancel=()=>{modes.answer(p,false);};
       const title=zh?'切换统计模式':'Switch meter';
+      const chooseMode=key=>{setMenu(false);modes.ask(key);};
       const choice=(key,bind=false)=>{
         const active=mode===key&&!bind;
-        return h('button',{key,type:'button',className:'dsm-choice',disabled:active,onClick:()=>bind?modes.bind(key):modes.ask(key)},
+        return h('button',{key,type:'button',className:'dsm-choice','data-current':active?'true':'false',disabled:active,onClick:()=>bind?modes.bind(key):chooseMode(key)},
           h(Brand,{mode:key}),nameOf(key,zh),
           h('span',{className:'dsm-inline dsm-end dsm-sub'},active&&(zh?'当前':'Active'),h(Glyph,{type:active?'tick':'right'})));
       };
+      const activeLabel=nameOf(mode,zh)+(pinned?' · '+(zh?'已固定':'Pinned'):'');
+      const pinButton=(extra='')=>h('button',{type:'button',className:'dsm-pinflag '+extra,'data-on':pinned?'true':'false','aria-pressed':pinned?'true':'false','aria-label':pinned?(zh?'取消固定显示':'Unpin meter'):(zh?'固定当前显示':'Pin current meter'),title:pinned?(zh?'已固定 · 点击取消':'Pinned · click to unpin'):(zh?'固定当前显示':'Pin current meter'),onClick:event=>{event.stopPropagation();modes.togglePin();}},h(Glyph,{type:'pin'}));
       return h('div',{className:'dsm-wrap','data-rail':!wide,'data-mode':mode==='go'?'go':mode==='ds'?'ds':'q'},
         h('style',null,STYLE+MODE_CSS),
-        wide&&h('button',{type:'button',className:'dsm-icon',title:nameOf(mode,zh)+' · '+title,'aria-label':title+' · '+nameOf(mode,zh),'aria-haspopup':'dialog',onClick:show},h(Brand,{mode,size:22})),
+        wide&&h('div',{className:'dsm-row'},
+          h('button',{type:'button',className:'dsm-icon',title:nameOf(mode,zh)+' · '+title,'aria-label':title+' · '+nameOf(mode,zh),'aria-haspopup':'dialog',onClick:show},h(Brand,{mode,size:22})),
+          pinButton('dsm-pin-corner')),
         mode==='ds'?h(UsageBar,{...props,menu:show,zh}):mode==='go'?h(GoMeter,{zh,wide,menu:show,t:props.t,custom:detected?.target==='go'&&!PROVIDERS.has(detected.provider)?detected.provider:null}):h(Quota,{key:mode,region:mode,zh,wide,menu:show,t:props.t}),
-        p?h(Modal,{key:'confirm',title:zh?'切换统计模式？':'Switch meter?',dismiss:cancel},
+        p&&p.bind?h(Modal,{key:'confirm',title:zh?'关联服务商？':'Link provider?',dismiss:cancel},
           p.provider&&h('p',null,(zh?'当前服务商 · ':'Provider · ')+p.provider),
           h('div',{className:'dsm-inline dsm-rule'},h(Brand,{mode:p.target,size:24}),h('span',{className:'dsm-title'},nameOf(p.target,zh))),
-          h('p',null,p.bind?(zh?'记住该服务商与此模式的关联，之后自动切换到该模式。':'Remember this mode for this provider; later changes switch automatically.'):
-            (zh?'只切换用量显示，模型和计费账户保持不变。':'Only the displayed usage changes. Your model and billing account stay the same.')),
+          h('p',null,zh?'记住该服务商与此模式的关联，之后自动切换到该模式。':'Remember this mode for this provider; later changes switch automatically.'),
           p.target==='go' && h('p',{className:'dsm-sub'},zh?'若已配置 Go 密钥，将向 OpenCode 查询订阅用量。':'If configured, the Go key will be used to check subscription usage.'),
           h('div',{className:'dsm-actions'},h('button',{type:'button',className:'dsm-action',onClick:cancel},zh?'取消':'Cancel'),
-            h('button',{type:'button',className:'dsm-action dsm-primary',onClick:()=>{setMenu(false);modes.answer(p,true);}},p.bind?(zh?'确认关联':'Link'):(zh?'确认切换':'Switch')))):
-        menu&&h(Modal,{key:'menu',title:zh?'统计模式':'Meter mode',dismiss:cancel},
+            h('button',{type:'button',className:'dsm-action dsm-primary',onClick:()=>{setMenu(false);modes.answer(p,true);}},zh?'确认关联':'Link'))):null,
+        menu&&h(Modal,{key:'menu',title:zh?'统计模式':'Meter mode',dismiss:()=>setMenu(false)},
+          h('button',{type:'button',className:'dsm-pinbtn','data-active':pinned?'true':'false','aria-pressed':pinned?'true':'false',title:pinned?(zh?'取消固定':'Unpin'):(zh?'固定当前显示':'Pin current meter'),onClick:()=>modes.togglePin()},
+            h(Glyph,{type:'pin'}),h('span',null,activeLabel),h('span',{className:'dsm-pinstate'},pinned?(zh?'已固定':'Pinned'):(zh?'固定显示':'Pin'))),
           choice('ds'),choice('go'),choice('intl'),choice('cn'),
           detected&&h('div',{className:'dsm-rule dsm-sub'},(zh?'服务商 · ':'Provider · ')+detected.provider),
           detected&&!PROVIDERS.has(detected.provider)&&(detected.target?

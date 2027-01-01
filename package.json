@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-meter",
-  "version": "1.1.0-rc8",
+  "version": "1.1.0-rc9",
   "private": true,
   "description": "DeepSeek, Qoder and OpenCode Go usage meters for DSH",
   "license": "MIT",

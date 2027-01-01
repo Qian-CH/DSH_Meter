@@ -309,7 +309,7 @@ test('initial limit can be entered manually and persists across reload', async (
   }
 });
 
-test('provider changes switch modes automatically without confirmation', async () => {
+test('provider changes and manual mode choices switch immediately without a dialog', async () => {
   const h = createHarness();
   try {
     await h.flush();
@@ -319,10 +319,9 @@ test('provider changes switch modes automatically without confirmation', async (
     assert.equal(state().mode,'intl');
     assert.equal(state().proposal,null);
     assert.equal(h.snapshot().balance.status,'hidden');
-    // Manual selection still works, and the same provider does not override it.
+    // Manual selection switches immediately without a confirmation dialog.
     modes.ask('ds');
-    assert.ok(state().proposal);
-    modes.answer(state().proposal,true);
+    assert.equal(state().proposal,null);
     assert.equal(state().mode,'ds');
     modes.detect('s','qoder');
     assert.equal(state().mode,'ds');
@@ -340,6 +339,51 @@ test('provider changes switch modes automatically without confirmation', async (
     assert.equal(state().proposal,null);
     assert.equal(h.snapshot().balance.status,'ready');
   } finally { h.dispose(); }
+});
+
+test('pinning the sidebar meter stops automatic switching until unpinned',async()=>{
+  const h=createHarness();
+  try {
+    const {modes:m}=h.actions();
+    m.detect('s','opencode-go');
+    assert.equal(m.getSnapshot().mode,'go');
+    m.pin('go');
+    assert.equal(m.getSnapshot().pinned,true);
+    assert.equal(globalThis.localStorage.getItem('dsh.meter.pin.v1'),'go');
+    m.detect('s','deepseek-account');
+    assert.equal(m.getSnapshot().mode,'go');
+    assert.equal(m.getSnapshot().detected.provider,'deepseek-account');
+    m.detect('s','qoder');
+    assert.equal(m.getSnapshot().mode,'go');
+    m.unpin();
+    assert.equal(m.getSnapshot().pinned,false);
+    assert.equal(globalThis.localStorage.getItem('dsh.meter.pin.v1'),null);
+    m.detect('s','qodercn');
+    assert.equal(m.getSnapshot().mode,'cn');
+  } finally {h.dispose();}
+});
+
+test('pinned meter survives reload and manual selection resets it',async()=>{
+  const h=createHarness();
+  try {
+    const {modes:m}=h.actions();
+    m.ask('intl');
+    m.togglePin();
+    assert.equal(globalThis.localStorage.getItem('dsh.meter.pin.v1'),'intl');
+    h.dispose();
+    const h2=createHarness();
+    try {
+      const b=h2.actions().modes;
+      assert.equal(b.getSnapshot().mode,'intl');
+      assert.equal(b.getSnapshot().pinned,true);
+      b.detect('s','qoder');
+      assert.equal(b.getSnapshot().mode,'intl');
+      b.ask('ds');
+      assert.equal(b.getSnapshot().mode,'ds');
+      assert.equal(b.getSnapshot().pinned,false);
+      assert.equal(globalThis.localStorage.getItem('dsh.meter.pin.v1'),null);
+    } finally {h2.dispose();}
+  } finally {h.dispose();}
 });
 
 test('active model store debounces rapid changes, auto-switches and detaches',async()=>{
@@ -375,9 +419,8 @@ test('Qoder can be selected independently of a DeepSeek sign-in',async()=>{
   try {
     const {modes}=h.actions();
     modes.ask('intl');
-    assert.equal(modes.getSnapshot().mode,'ds');
-    modes.answer(modes.getSnapshot().proposal,true);
     assert.equal(modes.getSnapshot().mode,'intl');
+    assert.equal(modes.getSnapshot().proposal,null);
     await h.setState(signedInState);
     assert.equal(h.snapshot().balance.status,'hidden');
     assert.equal(h.counts.balance,0);
